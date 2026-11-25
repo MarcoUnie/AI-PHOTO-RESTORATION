@@ -1,0 +1,7 @@
+# Optional general AI integrations. Select a PyTorch wheel for the target hardware first.
+torch>=2.2,<2.8
+torchvision>=0.17,<0.23
+huggingface-hub>=0.24,<1
+transformers>=4.44,<4.55
+diffusers>=0.30,<0.34
+safetensors>=0.4,<0.6

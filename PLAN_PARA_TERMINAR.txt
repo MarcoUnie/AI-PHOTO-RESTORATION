@@ -1,0 +1,139 @@
+PLAN PARA TERMINAR AI PHOTO RESTORATION
+
+Reglas:
+- Ejecutar un solo numero por prompt; confirmar su validacion antes de continuar.
+- Mantener entrenamiento, evaluacion e integracion en tareas separadas.
+- No incluir datasets descargados, pesos externos ni resultados generados en Git.
+
+Estado:
+- Hay una CNN compacta entrenada con degradaciones sinteticas sobre DIV2K (split 640/160).
+- El modelo general ayuda con ruido y algo con JPEG; no mejora suficientemente desenfoque,
+  baja resolucion o arañazos.
+- La variante especialista no dio una mejora practica.
+- El test DIV2K se ha reutilizado para comparar experimentos y ya no es independiente.
+- Los modelos de restauracion y superresolucion aun no estan conectados a la interfaz.
+
+TRABAJO PRINCIPAL
+
+01. Elegir un benchmark independiente.
+Prompt: "Propone un conjunto de test emparejado e independiente que no se haya usado para
+entrenamiento ni seleccion de modelos; verifica licencia, acceso y formato. Documenta una
+recomendacion y no descargues datos ni cambies el codigo."
+
+02. Elegir datos emparejados de desenfoque.
+Prompt: "Investiga datasets de imagenes nitidas/desenfocadas, verifica licencia, condiciones de
+acceso y pares disponibles; recomienda uno y documenta limites. No descargues ni implementes."
+
+03. Preparar los datos de desenfoque.
+Prompt: "Implementa la preparacion del dataset de desenfoque aprobado y un split reproducible
+80/20 por imagen fuente, con manifiesto y pruebas de no solapamiento. No entrenes modelos."
+
+04. Implementar el pipeline de entrenamiento de desenfoque.
+Prompt: "Anade el modelo o adaptador de entrenamiento requerido para el dataset de desenfoque
+preparado, con validacion de entradas y pruebas. No ejecutes entrenamiento."
+
+05. Entrenar el modelo de desenfoque.
+Prompt: "Entrena el pipeline de desenfoque usando solo la particion train y selecciona checkpoint
+con validacion; registra configuracion y resultados. No evales sobre el test final."
+
+06. Evaluar el modelo de desenfoque.
+Prompt: "Evalua una vez el checkpoint elegido sobre el test retenido de desenfoque, comparalo
+con la entrada y el baseline, y reporta PSNR/SSIM por imagen y resumen."
+
+07. Elegir datos emparejados de superresolucion.
+Prompt: "Investiga datasets LR/HR adecuados para superresolucion, verifica licencia, acceso y
+factor de escala; recomienda uno y documenta limites. No descargues ni implementes."
+
+08. Preparar los datos de superresolucion.
+Prompt: "Prepara el dataset LR/HR aprobado con split reproducible 80/20 por foto fuente,
+manifiesto, comprobacion de hashes y pruebas. No entrenes modelos."
+
+09. Implementar el pipeline de superresolucion.
+Prompt: "Implementa el modelo o adaptador de entrenamiento x4 para el dataset preparado, con
+validacion de dimensiones y pruebas. No ejecutes entrenamiento."
+
+10. Entrenar el modelo de superresolucion.
+Prompt: "Entrena el pipeline x4 con train y selecciona checkpoint usando validacion; registra
+configuracion y resultados. No uses el test final para elegir el modelo."
+
+11. Evaluar el modelo de superresolucion.
+Prompt: "Evalua una vez el checkpoint seleccionado en el test retenido contra bicubica y modelo
+base; reporta PSNR/SSIM y resultados por imagen."
+
+12. Elegir datos de arañazos.
+Prompt: "Investiga pares de fotos con arañazos y originales limpios, disponibilidad de mascaras,
+licencia y condiciones; recomienda un dataset. No descargues ni implementes."
+
+13. Preparar pares y mascaras de arañazos.
+Prompt: "Prepara el dataset aprobado con pares alineados, mascaras validadas y split 80/20 por
+foto fuente; anade pruebas. No entrenes modelos."
+
+14. Implementar el pipeline de reparacion de arañazos.
+Prompt: "Implementa el entrenamiento/evaluacion de reparacion usando las mascaras preparadas,
+con perdida localizada y metricas regionales; anade pruebas, pero no entrenes."
+
+15. Entrenar el modelo de reparacion de arañazos.
+Prompt: "Entrena el reparador usando solo train y selecciona checkpoint con validacion; registra
+configuracion y resultados. No uses el test final para seleccionar."
+
+16. Evaluar el modelo de reparacion de arañazos.
+Prompt: "Evalua una vez el checkpoint elegido sobre test retenido; reporta metricas globales y
+regionales dentro de la mascara, comparadas con la entrada y baseline."
+
+17. Implementar el adaptador de inferencia.
+Prompt: "Implementa carga segura y perezosa de un unico modelo aprobado, seleccion de dispositivo,
+validacion de entrada y pruebas. No cambies la interfaz."
+
+18. Conectar restauracion en la interfaz.
+Prompt: "Conecta solo la accion Restaurar fotografia con el adaptador y worker existentes; cubre
+progreso, cancelacion, errores y conservacion del original con pruebas."
+
+19. Conectar superresolucion en la interfaz.
+Prompt: "Conecta solo la accion Aumentar resolucion al modelo x4 aprobado; prueba dimensiones de
+salida, errores y exportacion."
+
+EXTENSIONES
+
+20. Elegir un modelo de colorizacion.
+Prompt: "Investiga modelos y datasets de colorizacion; verifica licencia, pesos, acceso y metricas.
+Documenta una recomendacion sin modificar el codigo."
+
+21. Implementar el pipeline de entrenamiento de colorizacion.
+Prompt: "Implementa el pipeline de entrenamiento aprobado para colorizacion, con split sin fuga
+y pruebas. No entrenes, evalues ni conectes la interfaz."
+
+22. Entrenar el modelo de colorizacion.
+Prompt: "Entrena el pipeline de colorizacion aprobado, selecciona checkpoint con validacion y
+registra configuracion y resultados. No evales el test final."
+
+23. Evaluar el modelo de colorizacion.
+Prompt: "Evalua una vez el checkpoint elegido en el test retenido usando metricas apropiadas;
+informa resultados por imagen y limites."
+
+24. Integrar colorizacion en la interfaz.
+Prompt: "Conecta solo el modelo de colorizacion aprobado con el worker y la accion de UI; anade
+pruebas de errores y exportacion."
+
+25. Elegir un modelo de restauracion facial.
+Prompt: "Investiga modelos de restauracion facial y verifica licencia, pesos, requisitos y
+limites; presenta una recomendacion. No integres ni entrenes."
+
+26. Integrar restauracion facial.
+Prompt: "Integra solo el modelo facial aprobado en una accion separada y anade pruebas de
+entrada, salida y errores. No cambies otros flujos."
+
+27. Elegir un modelo de inpainting.
+Prompt: "Investiga modelos de inpainting, verifica licencia, pesos, requisitos y limites;
+presenta una recomendacion. No integres ni entrenes."
+
+28. Integrar inpainting.
+Prompt: "Integra solo el modelo de inpainting aprobado, con pruebas de mascara y preservacion de
+pixeles fuera de la zona editada. No cambies otros flujos."
+
+29. Preparar la distribucion.
+Prompt: "Documenta instalacion reproducible y prepara la comprobacion de arranque/empaquetado
+para el sistema objetivo. No cambies entrenamiento ni modelos."
+
+30. Auditoria final y commit.
+Prompt: "Revisa diff, licencias, secretos, dependencias, pruebas y archivos ignorados; corrige
+solo bloqueos del commit y crea un commit descriptivo con los archivos intencionados."
