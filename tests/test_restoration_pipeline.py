@@ -4,7 +4,12 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from models.restoration_network import RestorationCNN
-from training.restoration_data import RestorationDataset, add_synthetic_scratches, apply_degradation
+from training.restoration_data import (
+    GaussianBlurDataset,
+    RestorationDataset,
+    add_synthetic_scratches,
+    apply_degradation,
+)
 from training.train_restoration import restoration_loss, validate_source_split
 
 
@@ -41,6 +46,20 @@ def test_training_dataset_returns_aligned_clean_and_degraded_pairs(tmp_path):
     assert scratch_mask.shape == (32, 32)
     assert torch.isfinite(degraded).all()
     assert torch.isfinite(clean).all()
+
+
+def test_gaussian_blur_dataset_returns_aligned_pair(tmp_path):
+    from PIL import Image
+
+    clean = np.random.default_rng(5).integers(0, 256, (48, 48, 3), dtype=np.uint8)
+    Image.fromarray(clean).save(tmp_path / "clean.png")
+    dataset = GaussianBlurDataset(tmp_path, patch_size=32, seed=42)
+
+    degraded, reference = dataset[0]
+
+    assert degraded.shape == reference.shape == (3, 32, 32)
+    assert torch.isfinite(degraded).all()
+    assert torch.isfinite(reference).all()
 
 
 def test_scratch_generator_marks_corrupted_pixels():
