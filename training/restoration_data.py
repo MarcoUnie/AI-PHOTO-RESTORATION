@@ -166,7 +166,7 @@ class RestorationDataset(Dataset):
 
 
 class GaussianBlurDataset(Dataset):
-    """Generate deterministic-on-request Gaussian-blur pairs from clean images."""
+    """Generate reproducible Gaussian-blur pairs from clean images."""
 
     def __init__(
         self,
@@ -174,13 +174,16 @@ class GaussianBlurDataset(Dataset):
         patch_size: int = 64,
         sigma_range: tuple[float, float] = (0.8, 1.8),
         seed: int = 42,
+        image_paths: list[Path] | None = None,
     ) -> None:
         self.clean_dir = Path(clean_dir)
         if patch_size < 16:
             raise ValueError("patch_size debe ser como mínimo 16")
         if sigma_range[0] <= 0 or sigma_range[1] < sigma_range[0]:
             raise ValueError("sigma-range debe contener valores positivos crecientes")
-        if self.clean_dir.is_dir():
+        if image_paths is not None:
+            self.images = sorted(Path(path) for path in image_paths)
+        elif self.clean_dir.is_dir():
             self.images = sorted(
                 path for path in self.clean_dir.iterdir()
                 if path.is_file() and path.suffix.lower() in IMAGE_EXTENSIONS
@@ -191,12 +194,19 @@ class GaussianBlurDataset(Dataset):
             raise FileNotFoundError(f"No hay imágenes limpias en {self.clean_dir}")
         self.patch_size = patch_size
         self.sigma_range = sigma_range
-        self.rng = random.Random(seed)
+        self.seed = int(seed)
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        if epoch < 0:
+            raise ValueError("epoch no puede ser negativo")
+        self.epoch = epoch
 
     def __len__(self) -> int:
         return len(self.images)
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor]:
+        rng = np.random.default_rng(self.seed + self.epoch * 1_000_003 + index)
         with Image.open(self.images[index]) as opened:
             clean_image = ImageOps.exif_transpose(opened).convert("RGB")
             width, height = clean_image.size
@@ -206,12 +216,12 @@ class GaussianBlurDataset(Dataset):
                     Image.Resampling.BICUBIC,
                 )
                 width, height = clean_image.size
-            left = self.rng.randint(0, width - self.patch_size)
-            top = self.rng.randint(0, height - self.patch_size)
+            left = int(rng.integers(0, max(1, width - self.patch_size + 1)))
+            top = int(rng.integers(0, max(1, height - self.patch_size + 1)))
             clean_image = clean_image.crop((left, top, left + self.patch_size, top + self.patch_size))
 
         clean = np.asarray(clean_image, dtype=np.uint8)
-        sigma = self.rng.uniform(*self.sigma_range)
+        sigma = float(rng.uniform(*self.sigma_range))
         kernel_size = max(3, int(np.ceil(sigma * 4)) | 1)
         degraded = cv2.GaussianBlur(clean, (kernel_size, kernel_size), sigmaX=sigma)
 

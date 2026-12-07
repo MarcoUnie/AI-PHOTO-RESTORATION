@@ -11,6 +11,7 @@ from training.restoration_data import (
     apply_degradation,
 )
 from training.train_restoration import restoration_loss, validate_source_split
+from training.train_blur import make_optimizer, split_train_validation, train as train_blur
 
 
 @pytest.mark.parametrize(
@@ -92,6 +93,89 @@ def test_scratch_weighting_keeps_constant_error_scale():
     loss = restoration_loss(restored, clean, scratch_mask, scratch_loss_weight=5)
 
     assert loss.item() == pytest.approx(0.2)
+
+
+def test_gaussian_blur_dataset_is_reproducible_per_epoch(tmp_path):
+    from PIL import Image
+
+    textured = np.arange(48 * 48 * 3, dtype=np.uint16).reshape(48, 48, 3) % 256
+    Image.fromarray(textured.astype(np.uint8)).save(tmp_path / "clean.png")
+    dataset = GaussianBlurDataset(tmp_path, patch_size=32, seed=42)
+
+    dataset.set_epoch(0)
+    first_blur, first_clean = dataset[0]
+    dataset.set_epoch(0)
+    repeated_blur, repeated_clean = dataset[0]
+    dataset.set_epoch(1)
+    later_blur, _ = dataset[0]
+
+    assert torch.equal(first_blur, repeated_blur)
+    assert torch.equal(first_clean, repeated_clean)
+    assert not torch.equal(first_blur, later_blur)
+
+
+def test_blur_validation_split_is_hash_separated(tmp_path):
+    from PIL import Image
+
+    files = []
+    for index in range(10):
+        path = tmp_path / f"image_{index}.png"
+        Image.new("RGB", (16, 16), (index * 20, 10, 30)).save(path)
+        files.append(path)
+
+    train_files, validation_files = split_train_validation(files, seed=42)
+
+    assert len(train_files) == 9
+    assert len(validation_files) == 1
+    assert set(train_files).isdisjoint(validation_files)
+
+
+@pytest.mark.parametrize("optimizer_name", ["adam", "adamw", "sgd"])
+def test_blur_training_supports_configured_optimizers(optimizer_name):
+    model = RestorationCNN(channels=8, blocks=1)
+
+    optimizer = make_optimizer(optimizer_name, model, learning_rate=1e-3)
+
+    assert isinstance(optimizer, torch.optim.Optimizer)
+
+
+def test_blur_training_saves_history_and_best_checkpoint(tmp_path):
+    from PIL import Image
+
+    train_dir = tmp_path / "dataset" / "train"
+    test_dir = tmp_path / "dataset" / "test"
+    train_dir.mkdir(parents=True)
+    test_dir.mkdir(parents=True)
+    for index in range(10):
+        Image.new("RGB", (32, 32), (index * 20 % 256, 50, 100)).save(train_dir / f"train_{index}.png")
+    for index in range(2):
+        Image.new("RGB", (32, 32), (150, index * 50, 200)).save(test_dir / f"test_{index}.png")
+
+    class Args:
+        dataset_dir = tmp_path / "dataset"
+        output = tmp_path / "model.pth"
+        epochs = 1
+        batch_size = 2
+        patch_size = 16
+        channels = 8
+        blocks = 1
+        learning_rate = 1e-3
+        optimizer = "adam"
+        sigma_min = 0.8
+        sigma_max = 1.8
+        seed = 42
+        workers = 0
+        device = "cpu"
+        resume = None
+
+    result = train_blur(Args())
+
+    assert (tmp_path / "model.pth").exists()
+    assert (tmp_path / "model_history.json").exists()
+    assert (tmp_path / "model_history.csv").exists()
+    assert result["train_images"] == 9
+    assert result["validation_images"] == 1
+    assert result["test_used_for_selection"] is False
 
 
 def test_source_split_rejects_identical_images_with_different_names(tmp_path):

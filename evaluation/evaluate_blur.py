@@ -3,6 +3,7 @@
 import argparse
 import csv
 import json
+import time
 from pathlib import Path
 
 import cv2
@@ -46,8 +47,10 @@ def evaluate(args: argparse.Namespace) -> dict:
         degraded = cv2.GaussianBlur(reference, (kernel_size, kernel_size), sigmaX=sigma)
 
         input_tensor = torch.from_numpy(degraded.transpose(2, 0, 1).copy()).unsqueeze(0).float() / 255.0
+        start_time = time.perf_counter()
         with torch.inference_mode():
             restored = model(input_tensor).squeeze(0).clamp(0, 1)
+        inference_ms = (time.perf_counter() - start_time) * 1000.0
         restored_array = np.round(restored.numpy().transpose(1, 2, 0) * 255).astype(np.uint8)
 
         input_psnr = psnr(reference, degraded)
@@ -63,6 +66,7 @@ def evaluate(args: argparse.Namespace) -> dict:
             "ssim_input": input_ssim,
             "ssim_restored": restored_ssim,
             "ssim_delta": restored_ssim - input_ssim,
+            "inference_ms": inference_ms,
         })
 
         if image_index < args.save_images:
@@ -70,6 +74,11 @@ def evaluate(args: argparse.Namespace) -> dict:
             preview_dir.mkdir(exist_ok=True)
             Image.fromarray(degraded).save(preview_dir / f"{path.stem}_input.png")
             Image.fromarray(restored_array).save(preview_dir / f"{path.stem}_restored.png")
+            comparison = Image.new("RGB", (reference.shape[1] * 3, reference.shape[0]))
+            comparison.paste(reference_image, (0, 0))
+            comparison.paste(Image.fromarray(degraded), (reference.shape[1], 0))
+            comparison.paste(Image.fromarray(restored_array), (reference.shape[1] * 2, 0))
+            comparison.save(preview_dir / f"{path.stem}_comparison.png")
 
     csv_path = args.output_dir / "per_image_metrics.csv"
     with csv_path.open("w", newline="", encoding="utf-8") as file:
@@ -90,6 +99,10 @@ def evaluate(args: argparse.Namespace) -> dict:
         "ssim_input_mean": float(np.mean([row["ssim_input"] for row in rows])),
         "ssim_restored_mean": float(np.mean([row["ssim_restored"] for row in rows])),
         "ssim_delta_mean": float(np.mean([row["ssim_delta"] for row in rows])),
+        "psnr_delta_std": float(np.std([row["psnr_delta"] for row in rows])),
+        "ssim_delta_std": float(np.std([row["ssim_delta"] for row in rows])),
+        "inference_ms_mean": float(np.mean([row["inference_ms"] for row in rows])),
+        "inference_ms_std": float(np.std([row["inference_ms"] for row in rows])),
         "metrics_csv": str(csv_path),
         "note": "One-time retained-test evaluation for a blur pilot; not a full final model result.",
     }
