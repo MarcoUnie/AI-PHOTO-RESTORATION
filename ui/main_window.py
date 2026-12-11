@@ -3,16 +3,16 @@
 from pathlib import Path
 
 from PIL import Image
-from PySide6.QtCore import Qt, QThread
+from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import (
     QApplication,
     QCheckBox,
-    QComboBox,
     QFileDialog,
     QHBoxLayout,
     QLabel,
     QMainWindow,
     QMessageBox,
+    QProgressBar,
     QPushButton,
     QStatusBar,
     QToolBar,
@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 )
 
 from config.settings import Settings
+from core.image_analyzer import ImageAnalyzer
 from core.image_loader import ImageLoader
 from core.image_exporter import ImageExporter
 from models.model_manager import ModelManager
@@ -36,7 +37,8 @@ class MainWindow(QMainWindow):
         self.model_manager = ModelManager(settings.model_cache_dir)
         self.original_image: Image.Image | None = None
         self.processed_image: Image.Image | None = None
-        self._worker_thread: QThread | None = None
+        self.photo_region: tuple[int, int, int, int] | None = None
+        self._worker: ProcessingWorker | None = None
 
         self.setWindowTitle("AI PHOTO RESTORATION")
         self.resize(1280, 800)
@@ -62,11 +64,24 @@ class MainWindow(QMainWindow):
 
         tools = QVBoxLayout()
         tools.addWidget(QLabel("Herramientas"))
-        for text in ("Restaurar fotografía", "Colorear fotografía", "Mejorar rostro",
-                     "Aumentar resolución", "Reconstruir zonas"):
+        tool_actions = (
+            ("restore", "Desenfocar fotografía"),
+            ("inpaint", "Reparar zonas"),
+            ("face_restore", "Mejorar rostro"),
+            ("colorize", "Colorear fotografía"),
+        )
+        for task, text in tool_actions:
             button = QPushButton(text)
             button.setObjectName("toolButton")
+            button.clicked.connect(
+                lambda checked=False, task_name=task: self.process_single_task(task_name)
+            )
             tools.addWidget(button)
+
+        all_button = QPushButton("Restaurar todo")
+        all_button.setObjectName("allButton")
+        all_button.clicked.connect(self.process_all_tasks)
+        tools.addWidget(all_button)
         tools.addStretch()
 
         left_panel = QWidget()
@@ -90,26 +105,26 @@ class MainWindow(QMainWindow):
         self.task_checks = {}
         labels = (
             ("restore", "Restaurar fotografía"),
-            ("colorize", "Colorear fotografía"),
+            ("inpaint", "Reparar zonas"),
             ("face_restore", "Mejorar rostro"),
-            ("super_resolution", "Aumentar resolución"),
-            ("inpaint", "Reconstruir zonas"),
+            ("colorize", "Colorear fotografía"),
         )
         for key, label in labels:
             check = QCheckBox(label)
             self.task_checks[key] = check
             options.addWidget(check)
 
-        options.addWidget(QLabel("Modelo"))
-        self.model_combo = QComboBox()
-        for info in self.model_manager.list_models():
-            availability = "disponible" if info.integrated else "no integrado"
-            self.model_combo.addItem(f"{info.name} — {availability}", info.key)
-        options.addWidget(self.model_combo)
+        options.addWidget(QLabel("Orden fijo"))
+        options.addWidget(QLabel("1. Desenfoque\n2. Reparación\n3. Caras\n4. Colorización"))
 
         self.process_button = QPushButton("Iniciar procesamiento")
         self.process_button.clicked.connect(self.start_processing)
         options.addWidget(self.process_button)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("%p%")
+        options.addWidget(self.progress_bar)
         options.addStretch()
 
         right_panel = QWidget()
@@ -131,25 +146,33 @@ class MainWindow(QMainWindow):
                           padding: 9px; text-align: left; }
             QPushButton:hover { background: #3a4060; border-color: #7774e7; }
             #toolButton { font-weight: 600; }
+            #allButton { font-weight: 700; background: #5450a5; }
             QCheckBox { spacing: 8px; }
-            QComboBox { background: #252938; border: 1px solid #41465f; border-radius: 6px; padding: 7px; }
             QStatusBar { background: #202230; }
             """
         )
 
     def import_image(self) -> None:
         filename, _ = QFileDialog.getOpenFileName(
-            self, "Seleccionar fotografía", "", "Imágenes (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp)"
+            self,
+            "Seleccionar fotografía",
+            "",
+            "Imágenes (*.jpg *.jpeg *.png *.bmp *.tif *.tiff *.webp)",
         )
         if not filename:
             return
         try:
             loaded = ImageLoader.load(filename)
-            self.original_image = loaded.image
+            analysis = ImageAnalyzer.analyze(loaded.image)
+            self.original_image = analysis.image
+            self.photo_region = analysis.region
             self.processed_image = None
             self.original_viewer.set_pillow_image(self.original_image)
             self.processed_viewer.set_pillow_image(None)
-            self.status_label.setText("Imagen cargada")
+            if analysis.cropped:
+                self.status_label.setText("Fotografía detectada y recortada")
+            else:
+                self.status_label.setText("Fotografía detectada")
             self.statusBar().showMessage(
                 f"{loaded.path.name} - {loaded.image.width} x {loaded.image.height}"
             )
@@ -161,8 +184,10 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Guardar", "No hay una imagen procesada.")
             return
         filename, _ = QFileDialog.getSaveFileName(
-            self, "Guardar fotografía", str(self.settings.export_dir / "resultado.png"),
-            "PNG (*.png);;JPEG (*.jpg *.jpeg);;WEBP (*.webp)"
+            self,
+            "Guardar fotografía",
+            str(self.settings.export_dir / "resultado.png"),
+            "PNG (*.png);;JPEG (*.jpg *.jpeg);;WEBP (*.webp)",
         )
         if not filename:
             return
@@ -187,21 +212,54 @@ class MainWindow(QMainWindow):
             return
 
         self.process_button.setEnabled(False)
+        self.progress_bar.setValue(1)
+        self.progress_bar.setFormat("1%")
         self.status_label.setText("Procesando")
-        self._worker_thread = QThread(self)
-        worker = ProcessingWorker(self.original_image, names)
-        worker.moveToThread(self._worker_thread)
-        self._worker_thread.started.connect(worker.run)
+        worker = ProcessingWorker(
+            self.original_image,
+            flow.ordered_tasks(),
+            self.settings.model_cache_dir,
+        )
+        self._worker = worker
         worker.failed.connect(self._processing_failed)
+        worker.progress.connect(self._processing_progress)
+        worker.status.connect(self.status_label.setText)
+        worker.result_ready.connect(self._processing_result)
         worker.finished.connect(self._processing_finished)
-        worker.finished.connect(self._worker_thread.quit)
-        worker.finished.connect(worker.deleteLater)
-        self._worker_thread.finished.connect(self._worker_thread.deleteLater)
-        self._worker_thread.start()
+        worker.finished.connect(self._cleanup_worker)
+        QThreadPool.globalInstance().start(worker)
+
+    def process_single_task(self, task: str) -> None:
+        for key, check in self.task_checks.items():
+            check.setChecked(key == task)
+        self.start_processing()
+
+    def process_all_tasks(self) -> None:
+        for check in self.task_checks.values():
+            check.setChecked(True)
+        self.start_processing()
 
     def _processing_failed(self, message: str) -> None:
         QMessageBox.warning(self, "Modelo no disponible", message)
         self.status_label.setText("No disponible")
+        self.progress_bar.setValue(0)
+        self.progress_bar.setFormat("Sin completar")
+
+    def _processing_progress(self, value: int) -> None:
+        self.progress_bar.setValue(value)
+        self.progress_bar.setFormat(f"{value}%")
+        self.statusBar().showMessage(f"Procesamiento: {value}%")
+
+    def _processing_result(self, image: Image.Image) -> None:
+        self.processed_image = image
+        self.processed_viewer.set_pillow_image(image)
+        self.status_label.setText("Procesamiento completado")
+        self.progress_bar.setValue(100)
+        self.progress_bar.setFormat("100%")
 
     def _processing_finished(self) -> None:
         self.process_button.setEnabled(True)
+
+    def _cleanup_worker(self) -> None:
+        self._worker = None
+        self._worker = None

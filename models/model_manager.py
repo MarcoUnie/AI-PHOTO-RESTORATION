@@ -30,15 +30,45 @@ class ModelManager:
     def _build_registry(self) -> dict[str, ModelInfo]:
         base = self.model_cache_dir
         return {
-            "deoldify": ModelInfo("deoldify", "DeOldify", "colorization", base / "deoldify", False,
-                                  "https://github.com/jantic/DeOldify"),
-            "codeformer": ModelInfo("codeformer", "CodeFormer", "face_restoration", base / "codeformer", False,
-                                    "https://github.com/sczhou/CodeFormer"),
-            "realesrgan": ModelInfo("realesrgan", "Real-ESRGAN", "super_resolution", base / "realesrgan", False,
-                                    "https://github.com/xinntao/Real-ESRGAN"),
-            "sd_inpainting": ModelInfo("sd_inpainting", "Stable Diffusion Inpainting", "inpainting",
-                                       base / "sd-inpainting", False,
-                                       "https://huggingface.co/stable-diffusion-v1-5/stable-diffusion-inpainting"),
+            "realesrgan": ModelInfo(
+                "realesrgan",
+                "Real-ESRGAN",
+                "deblur",
+                base / "realesrgan",
+                (base / "realesrgan" / "RealESRGAN_x4plus.pth").is_file(),
+                "https://github.com/xinntao/Real-ESRGAN",
+            ),
+            "gfpgan": ModelInfo(
+                "gfpgan",
+                "GFPGAN",
+                "face_restoration",
+                base / "gfpgan",
+                (base / "gfpgan" / "GFPGANv1.4.pth").is_file(),
+                "https://github.com/TencentARC/GFPGAN",
+            ),
+            "colorization": ModelInfo(
+                "colorization",
+                "Zhang et al.",
+                "colorization",
+                base / "colorization",
+                all(
+                    (base / "colorization" / filename).is_file()
+                    for filename in (
+                        "colorization_deploy_v1.prototxt",
+                        "colorization_release_v2.caffemodel",
+                        "pts_in_hull.npy",
+                    )
+                ),
+                "https://github.com/richzhang/colorization",
+            ),
+            "inpaint": ModelInfo(
+                "inpaint",
+                "OpenCV Inpainting",
+                "damage_repair",
+                base / "inpaint",
+                True,
+                "https://docs.opencv.org/4.x/d7/d8b/tutorial_py_inpainting.html",
+            ),
         }
 
     def list_models(self) -> list[ModelInfo]:

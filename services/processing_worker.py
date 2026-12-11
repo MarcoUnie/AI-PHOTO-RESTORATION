@@ -3,43 +3,80 @@
 from pathlib import Path
 from typing import Iterable
 
+import cv2
 from PIL import Image
-from PySide6.QtCore import QObject, Signal, Slot
+from PySide6.QtCore import QObject, QRunnable, Signal
+
+from services.restoration_pipeline import RestorationPipeline
 
 
-class ProcessingWorker(QObject):
+class WorkerSignals(QObject):
     progress = Signal(int)
     status = Signal(str)
     result_ready = Signal(object)
     failed = Signal(str)
     finished = Signal()
 
-    def __init__(self, source: Image.Image, tasks: Iterable[str]) -> None:
+
+class ProcessingWorker(QRunnable):
+    def __init__(self, source: Image.Image, tasks: Iterable[str], model_cache_dir: Path) -> None:
         super().__init__()
+        self.setAutoDelete(False)
+        self.signals = WorkerSignals()
         self.source = source.copy()
         self.tasks = list(tasks)
+        self.model_cache_dir = model_cache_dir
         self._cancelled = False
 
-    @Slot()
     def run(self) -> None:
         try:
             if not self.tasks:
                 raise ValueError("No hay tareas seleccionadas")
+            pipeline = RestorationPipeline(self.model_cache_dir)
             image = self.source.copy()
-            for index, task in enumerate(self.tasks, start=1):
+            self.signals.progress.emit(1)
+            self.signals.status.emit("Analizando imagen")
+            for task in self.tasks:
                 if self._cancelled:
-                    self.status.emit("Procesamiento cancelado")
-                    self.finished.emit()
+                    self.signals.status.emit("Procesamiento cancelado")
+                    self.signals.finished.emit()
                     return
-                self.status.emit(f"Preparando: {task}")
-                # No model is simulated or substituted for a real AI operation.
-                raise RuntimeError(
-                    f"La tarea '{task}' no está disponible: ningún modelo ha sido integrado y probado."
-                )
-        except Exception as exc:
-            self.failed.emit(str(exc))
+            image, _ = pipeline.run(
+                image,
+                self.tasks,
+                progress_callback=self._stage_progress,
+            )
+            self.signals.progress.emit(100)
+            self.signals.status.emit("Procesamiento completado")
+            self.signals.result_ready.emit(image)
+        except (cv2.error, OSError, RuntimeError, ValueError) as exc:
+            self.signals.failed.emit(str(exc))
         finally:
-            self.finished.emit()
+            self.signals.finished.emit()
 
     def cancel(self) -> None:
         self._cancelled = True
+
+    def _stage_progress(self, task: str, value: int) -> None:
+        self.signals.progress.emit(value)
+        self.signals.status.emit(f"Aplicando: {task} ({value}%)")
+
+    @property
+    def progress(self):
+        return self.signals.progress
+
+    @property
+    def status(self):
+        return self.signals.status
+
+    @property
+    def result_ready(self):
+        return self.signals.result_ready
+
+    @property
+    def failed(self):
+        return self.signals.failed
+
+    @property
+    def finished(self):
+        return self.signals.finished
