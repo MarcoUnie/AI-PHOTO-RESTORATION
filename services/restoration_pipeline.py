@@ -121,23 +121,26 @@ class _ColorizationStage:
         cluster = cluster.transpose().reshape(2, 313, 1, 1)
         net.getLayer(net.getLayerId("class8_ab")).blobs = [cluster]
 
-        lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB)
+        # The model works in float CIE Lab: L in [0, 100], input centred as L - 50.
+        # (uint8 Lab from OpenCV scales L to [0, 255], which breaks both input and output.)
+        lab = cv2.cvtColor(rgb.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
         lightness = lab[:, :, 0]
-        resized = cv2.resize(lightness, (224, 224))
-        resized = (resized.astype(np.float32) - 50) / 50
-        net.setInput(cv2.dnn.blobFromImage(resized))
+        resized = cv2.resize(lightness, (224, 224), interpolation=cv2.INTER_AREA)
+        net.setInput(cv2.dnn.blobFromImage(resized - 50.0))
         net.setInput(
             np.full((1, 313, 56, 56), 2.606, dtype=np.float32),
             "Trecip",
         )
         ab = net.forward("class8_ab")[0, :, :, :].transpose((1, 2, 0))
-        ab = cv2.resize(ab, (rgb.shape[1], rgb.shape[0]))
-        output = np.concatenate((lightness[:, :, None], ab), axis=2)
-        output = cv2.cvtColor(output.astype(np.float32), cv2.COLOR_LAB2RGB)
-        output *= 255
+        ab = cv2.resize(
+            ab, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_CUBIC
+        )
+        output = np.dstack((lightness, ab)).astype(np.float32)
+        output = cv2.cvtColor(output, cv2.COLOR_LAB2RGB)
+        output = np.clip(output, 0.0, 1.0) * 255.0
         return StageResult(
             "colorización",
-            Image.fromarray(np.clip(output, 0, 255).astype(np.uint8)),
+            Image.fromarray(output.round().astype(np.uint8)),
             True,
         )
 

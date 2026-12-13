@@ -102,6 +102,50 @@ def test_colorization_requires_compatible_weights(tmp_path):
         pipeline.run(image, ["colorize"])
 
 
+class _NeutralColorNet:
+    """Fake Zhang network: records the input and predicts neutral (ab = 0) colour."""
+
+    def __init__(self):
+        self.inputs = {}
+
+    def getLayerId(self, name):
+        return 0
+
+    def getLayer(self, layer_id):
+        return type("Layer", (), {})()
+
+    def setInput(self, blob, name=""):
+        self.inputs[name] = blob
+
+    def forward(self, name):
+        return np.zeros((1, 2, 56, 56), dtype=np.float32)
+
+
+def test_colorization_keeps_lightness_and_feeds_centred_l(tmp_path, monkeypatch):
+    from services.restoration_pipeline import _ColorizationStage
+
+    for filename in (
+        "colorization_deploy_v1.prototxt",
+        "colorization_release_v2.caffemodel",
+    ):
+        (tmp_path / filename).touch()
+    np.save(tmp_path / "pts_in_hull.npy", np.zeros((313, 2), dtype=np.float32))
+    net = _NeutralColorNet()
+    monkeypatch.setattr(cv2.dnn, "readNetFromCaffe", lambda *args: net)
+
+    gradient = np.tile(np.linspace(0, 255, 96, dtype=np.uint8), (64, 1))
+    image = Image.fromarray(gradient).convert("RGB")
+
+    result = _ColorizationStage(tmp_path).run(image)
+
+    model_input = net.inputs[""]
+    assert model_input.shape == (1, 1, 224, 224)
+    assert -50.5 <= model_input.min() and model_input.max() <= 50.5
+    assert model_input.max() - model_input.min() > 90
+    output = np.asarray(result.image).astype(int)
+    assert np.abs(output - np.asarray(image).astype(int)).max() <= 2
+
+
 def test_complete_flow_contains_every_restoration_stage(tmp_path):
     pipeline = stub_pipeline(tmp_path)
     image = Image.new("RGB", (64, 64), "gray")
