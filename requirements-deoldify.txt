@@ -1,7 +1,6 @@
 fastai==1.0.60
-murmurhash==1.0.10
-murmurhash==1.0.10
 cymem==2.0.8
+murmurhash==1.0.10
 numpy==1.23.5
 opencv-python==4.10.0.84
 Pillow==9.3.0
