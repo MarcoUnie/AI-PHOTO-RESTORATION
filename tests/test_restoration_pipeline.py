@@ -139,6 +139,31 @@ def test_damage_detector_recognizes_tiny_bright_holes(size):
     assert white_hole[100, 100] > 0
 
 
+def test_colorization_stage_uses_isolated_deoldify_runtime(tmp_path, monkeypatch):
+    import subprocess
+
+    from services import restoration_pipeline as pipeline_module
+
+    model_dir = tmp_path / "deoldify"
+    weights = model_dir / "models" / "ColorizeStable_gen.pth"
+    weights.parent.mkdir(parents=True)
+    weights.touch()
+    runtime_python = tmp_path / "python.exe"
+    runtime_python.touch()
+    monkeypatch.setattr(pipeline_module, "DEOLDIFY_PYTHON", runtime_python)
+
+    def run_deoldify(command, **kwargs):
+        Image.new("RGB", (32, 32), (190, 160, 130)).save(command[3])
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pipeline_module.subprocess, "run", run_deoldify)
+    stage = pipeline_module._ColorizationStage(model_dir)
+    result = stage.run(Image.new("RGB", (32, 32), (128, 128, 128)))
+
+    assert result.changed
+    assert result.image.getpixel((0, 0)) == (190, 160, 130)
+
+
 @pytest.mark.parametrize("angle", range(0, 180, 22))
 def test_damage_detector_recognizes_dark_cracks_at_all_angles(angle):
     from models.damage_detector import DamageMaskDetector
@@ -250,56 +275,19 @@ def test_pipeline_runs_final_deblur_after_repairs(tmp_path):
     ]
 
 
-def test_colorization_requires_compatible_weights(tmp_path):
+def test_colorization_requires_deoldify_runtime(tmp_path, monkeypatch):
+    from services import restoration_pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "DEOLDIFY_PYTHON",
+        tmp_path / "missing-python.exe",
+    )
     pipeline = RestorationPipeline(tmp_path)
     image = Image.new("RGB", (64, 64), "gray")
 
-    with pytest.raises(FileNotFoundError, match="Faltan pesos de colorización"):
+    with pytest.raises(FileNotFoundError, match="entorno aislado de DeOldify"):
         pipeline.run(image, ["colorize"])
-
-
-class _NeutralColorNet:
-    """Fake Zhang network: records the input and predicts neutral (ab = 0) colour."""
-
-    def __init__(self):
-        self.inputs = {}
-
-    def getLayerId(self, name):
-        return 0
-
-    def getLayer(self, layer_id):
-        return type("Layer", (), {})()
-
-    def setInput(self, blob, name=""):
-        self.inputs[name] = blob
-
-    def forward(self, name):
-        return np.zeros((1, 2, 56, 56), dtype=np.float32)
-
-
-def test_colorization_keeps_lightness_and_feeds_centred_l(tmp_path, monkeypatch):
-    from services.restoration_pipeline import _ColorizationStage
-
-    for filename in (
-        "colorization_deploy_v1.prototxt",
-        "colorization_release_v2.caffemodel",
-    ):
-        (tmp_path / filename).touch()
-    np.save(tmp_path / "pts_in_hull.npy", np.zeros((313, 2), dtype=np.float32))
-    net = _NeutralColorNet()
-    monkeypatch.setattr(cv2.dnn, "readNetFromCaffe", lambda *args: net)
-
-    gradient = np.tile(np.linspace(0, 255, 96, dtype=np.uint8), (64, 1))
-    image = Image.fromarray(gradient).convert("RGB")
-
-    result = _ColorizationStage(tmp_path).run(image)
-
-    model_input = net.inputs[""]
-    assert model_input.shape == (1, 1, 224, 224)
-    assert -50.5 <= model_input.min() and model_input.max() <= 50.5
-    assert model_input.max() - model_input.min() > 90
-    output = np.asarray(result.image).astype(int)
-    assert np.abs(output - np.asarray(image).astype(int)).max() <= 2
 
 
 def test_complete_flow_contains_every_restoration_stage(tmp_path):

@@ -40,18 +40,11 @@ class ModelManager:
             ),
             "colorization": ModelInfo(
                 "colorization",
-                "Zhang et al.",
+                "DeOldify Stable",
                 "colorization",
-                base / "colorization",
-                all(
-                    (base / "colorization" / filename).is_file()
-                    for filename in (
-                        "colorization_deploy_v1.prototxt",
-                        "colorization_release_v2.caffemodel",
-                        "pts_in_hull.npy",
-                    )
-                ),
-                "https://github.com/richzhang/colorization",
+                base / "deoldify",
+                (base / "deoldify" / "models" / "ColorizeStable_gen.pth").is_file(),
+                "https://github.com/jantic/DeOldify",
             ),
             "inpaint": ModelInfo(
                 "inpaint",
