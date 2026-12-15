@@ -12,7 +12,11 @@ from torch.utils.data import DataLoader
 
 from models.inpainting_network import InpaintingUNet
 from services.dataset_service import discover_images, file_sha256
-from training.inpainting_data import InpaintingDataset, build_resized_cache
+from training.inpainting_data import (
+    InpaintingDataset,
+    PairedInpaintingDataset,
+    build_resized_cache,
+)
 
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -165,7 +169,9 @@ def train(args: argparse.Namespace) -> dict:
     dataset_root = args.dataset_dir.resolve()
     _, test_files, train_groups = validate_source_split(dataset_root)
     train_files, validation_files = split_train_validation(train_groups, args.seed)
-    if args.cache_dir is not None:
+    if args.paired:
+        train_sources, validation_sources = train_files, validation_files
+    elif args.cache_dir is not None:
         cache_dir = args.cache_dir.resolve()
         print(f"Preparando caché reducida en {cache_dir}...", flush=True)
         train_sources = build_resized_cache(train_files, cache_dir, args.cache_max_side)
@@ -175,24 +181,43 @@ def train(args: argparse.Namespace) -> dict:
     else:
         train_sources, validation_sources = train_files, validation_files
     scale_range = (args.min_scale, args.max_scale)
-    train_dataset = InpaintingDataset(
-        dataset_root / "train",
-        patch_size=args.patch_size,
-        seed=args.seed,
-        image_paths=train_sources,
-        crops_per_image=args.crops_per_image,
-        scale_range=scale_range,
-        grayscale_probability=args.grayscale_probability,
-    )
-    validation_dataset = InpaintingDataset(
-        dataset_root / "train",
-        patch_size=args.patch_size,
-        seed=args.seed + 1,
-        image_paths=validation_sources,
-        crops_per_image=4,
-        scale_range=scale_range,
-        grayscale_probability=args.grayscale_probability,
-    )
+    if args.paired:
+        damaged_dir = dataset_root / "damaged" / "train"
+        train_dataset = PairedInpaintingDataset(
+            dataset_root / "train",
+            damaged_dir,
+            patch_size=args.patch_size,
+            seed=args.seed,
+            image_paths=train_sources,
+            crops_per_image=args.crops_per_image,
+        )
+        validation_dataset = PairedInpaintingDataset(
+            dataset_root / "train",
+            damaged_dir,
+            patch_size=args.patch_size,
+            seed=args.seed + 1,
+            image_paths=validation_sources,
+            crops_per_image=4,
+        )
+    else:
+        train_dataset = InpaintingDataset(
+            dataset_root / "train",
+            patch_size=args.patch_size,
+            seed=args.seed,
+            image_paths=train_sources,
+            crops_per_image=args.crops_per_image,
+            scale_range=scale_range,
+            grayscale_probability=args.grayscale_probability,
+        )
+        validation_dataset = InpaintingDataset(
+            dataset_root / "train",
+            patch_size=args.patch_size,
+            seed=args.seed + 1,
+            image_paths=validation_sources,
+            crops_per_image=4,
+            scale_range=scale_range,
+            grayscale_probability=args.grayscale_probability,
+        )
     loader_options = {
         "batch_size": args.batch_size,
         "num_workers": args.workers,
@@ -318,6 +343,11 @@ def main() -> None:
         help="Copias reducidas de las imágenes; usa '' para desactivar",
     )
     parser.add_argument("--cache-max-side", type=int, default=1024)
+    parser.add_argument(
+        "--paired",
+        action="store_true",
+        help="Entrena con pares dañados/restaurados reales",
+    )
     parser.add_argument(
         "--device", choices=("auto", "cpu", "cuda", "mps"), default="auto"
     )

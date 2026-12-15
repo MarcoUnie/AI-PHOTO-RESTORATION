@@ -57,6 +57,83 @@ def test_damage_stage_removes_long_diagonal_line(tmp_path):
     assert np.count_nonzero(np.asarray(output) != pixels) > 100
 
 
+def test_damage_stage_repairs_full_width_of_long_diagonal_damage(tmp_path):
+    pipeline = RestorationPipeline(tmp_path)
+    pipeline._stages["restore"] = StubStage("desenfoque")
+    image = Image.new("RGB", (256, 256), "gray")
+    pixels = np.asarray(image).copy()
+    cv2.line(pixels, (20, 220), (235, 35), (20, 20, 20), 18)
+    image = Image.fromarray(pixels)
+
+    output, results = pipeline.run(image, ["inpaint"])
+
+    restored = np.asarray(output)
+    assert results[0].changed
+    assert np.count_nonzero(np.max(restored, axis=2) < 80) == 0
+
+
+def test_damage_stage_fills_large_interior_white_hole(tmp_path):
+    pipeline = RestorationPipeline(tmp_path)
+    pipeline._stages["restore"] = StubStage("desenfoque")
+    pixels = np.full((256, 256, 3), 128, dtype=np.uint8)
+    cv2.rectangle(pixels, (80, 80), (176, 176), (255, 255, 255), -1)
+
+    output, results = pipeline.run(Image.fromarray(pixels), ["inpaint"])
+
+    restored = np.asarray(output)
+    assert results[0].changed
+    assert np.count_nonzero(np.max(restored[80:177, 80:177], axis=2) > 220) == 0
+
+
+def test_damage_detector_recognizes_flat_bright_hole():
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    cv2.rectangle(gray, (80, 80), (176, 176), 255, -1)
+
+    damage, white_hole = DamageMaskDetector.detect(gray)
+
+    assert np.count_nonzero(white_hole) > 5000
+    assert np.count_nonzero(damage) > 5000
+
+
+def test_residual_bright_pixels_are_capped_below_white(tmp_path):
+    from services.restoration_pipeline import _DamageRepairStage
+
+    pixels = np.full((128, 128, 3), 128, dtype=np.uint8)
+    pixels[40:88, 40:88] = 255
+    mask = np.zeros((128, 128), dtype=np.uint8)
+    mask[40:88, 40:88] = 255
+
+    repaired = _DamageRepairStage._remove_residual_bright_pixels(
+        Image.fromarray(pixels),
+        mask,
+    )
+
+    assert np.max(np.asarray(repaired)[mask > 0]) <= 179
+
+
+def test_damage_stage_uses_neural_repair_when_available(tmp_path):
+    pipeline = RestorationPipeline(tmp_path)
+    pipeline._stages["restore"] = StubStage("desenfoque")
+    stage = pipeline._stages["inpaint"]
+    stage.lama.model_path = tmp_path / "big-lama.pt"
+    stage.lama.model_path.touch()
+    stage.gfpgan.model_path = tmp_path / "GFPGANv1.4.pth"
+    stage.gfpgan.model_path.touch()
+    stage.lama.restore = lambda image, mask: Image.fromarray(
+        np.full((image.height, image.width, 3), 128, dtype=np.uint8)
+    )
+    stage.gfpgan.restore = lambda image: image
+    pixels = np.full((256, 256, 3), 128, dtype=np.uint8)
+    cv2.rectangle(pixels, (80, 80), (176, 176), (255, 255, 255), -1)
+
+    output, results = pipeline.run(Image.fromarray(pixels), ["inpaint"])
+
+    assert results[0].changed
+    assert np.count_nonzero(np.max(np.asarray(output)[80:177, 80:177], axis=2) > 220) == 0
+
+
 def test_damage_stage_uses_trained_inpainting_checkpoint(tmp_path):
     checkpoint_dir = tmp_path / "finetuned"
     checkpoint_dir.mkdir()

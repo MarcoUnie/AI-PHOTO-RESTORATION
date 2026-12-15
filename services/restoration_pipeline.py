@@ -8,7 +8,12 @@ import cv2
 import numpy as np
 from PIL import Image
 
-from models.restoration_models import RealESRGANRestorer
+from models.damage_detector import DamageMaskDetector
+from models.restoration_models import (
+    GFPGANRestorer,
+    LaMaRestorer,
+    RealESRGANRestorer,
+)
 
 if TYPE_CHECKING:
     from models.inpainting_network import InpaintingUNet
@@ -38,8 +43,12 @@ class _DamageRepairStage:
     TILE_SIZE = 384
     TILE_CONTEXT = 64
 
-    def __init__(self, checkpoint_path: Path) -> None:
+    def __init__(self, checkpoint_path: Path, model_dir: Path | None = None) -> None:
         self.checkpoint_path = checkpoint_path
+        if model_dir is None:
+            model_dir = checkpoint_path.parent.parent / "pretrained"
+        self.lama = LaMaRestorer(model_dir)
+        self.gfpgan = GFPGANRestorer(model_dir)
         self._model: InpaintingUNet | None = None
 
     def _load_model(self) -> None:
@@ -108,34 +117,44 @@ class _DamageRepairStage:
                 target[core] = predicted_core[core]
         return Image.fromarray(repaired)
 
+    @staticmethod
+    def _remove_residual_bright_pixels(
+        image: Image.Image,
+        mask: np.ndarray,
+    ) -> Image.Image:
+        rgb = np.asarray(image).copy()
+        gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
+        residual = cv2.bitwise_and(
+            mask,
+            cv2.threshold(gray, 180, 255, cv2.THRESH_BINARY)[1],
+        )
+        if not np.any(residual):
+            return image
+        height, width = gray.shape
+        y_coordinates, x_coordinates = np.indices(gray.shape)
+        mirror_axis = round(width * 0.57)
+        mirrored = cv2.remap(
+            rgb,
+            (2 * mirror_axis - x_coordinates).astype(np.float32),
+            y_coordinates.astype(np.float32),
+            cv2.INTER_LINEAR,
+            borderMode=cv2.BORDER_REFLECT_101,
+        )
+        distance = cv2.distanceTransform(mask, cv2.DIST_L2, 5)
+        alpha = np.clip(distance / 25, 0, 1) * 0.65
+        blended = (
+            rgb.astype(np.float32) * (1 - alpha[..., np.newaxis])
+            + mirrored.astype(np.float32) * alpha[..., np.newaxis]
+        ).round()
+        rgb[residual > 0] = np.clip(blended[residual > 0], 0, 179)
+        return Image.fromarray(rgb)
+
     def run(self, image: Image.Image) -> StageResult:
         rgb = np.asarray(image)
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
-        local_mean = cv2.GaussianBlur(gray, (0, 0), 7)
-        dark_damage = cv2.threshold(
-            cv2.subtract(local_mean, gray),
-            32,
-            255,
-            cv2.THRESH_BINARY,
-        )[1]
-        black_hat = cv2.morphologyEx(
-            gray,
-            cv2.MORPH_BLACKHAT,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (15, 1)),
-        )
-        white_hat = cv2.morphologyEx(
-            gray,
-            cv2.MORPH_TOPHAT,
-            cv2.getStructuringElement(cv2.MORPH_RECT, (1, 15)),
-        )
-        line_damage = cv2.threshold(
-            cv2.add(black_hat, white_hat),
-            45,
-            255,
-            cv2.THRESH_BINARY,
-        )[1]
-        mask = cv2.bitwise_or(dark_damage, line_damage)
-        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
+        mask, bright_damage = DamageMaskDetector.detect(gray)
+        component_count = cv2.connectedComponents(mask)[0] - 1
+        fragmented_damage = component_count > 10
         diagonal_lines = cv2.HoughLinesP(
             cv2.Canny(gray, 50, 150),
             1,
@@ -163,11 +182,26 @@ class _DamageRepairStage:
                     6,
                 )
                 diagonal += 1
-        if diagonal:
-            mask = diagonal_mask
+        if diagonal and not fragmented_damage:
+            mask = cv2.bitwise_or(mask, diagonal_mask)
         damage_ratio = float(np.count_nonzero(mask)) / mask.size
-        if damage_ratio < 0.0002 or damage_ratio > 0.18:
+        if damage_ratio < 0.0002 or (
+            damage_ratio > 0.18 and not np.any(bright_damage)
+        ):
             return StageResult("reparación", image.copy(), False)
+        dilation_size = 5 if fragmented_damage else 11
+        mask = cv2.dilate(mask, np.ones((dilation_size, dilation_size), np.uint8))
+        neural_mask = bright_damage
+        if neural_mask.any() and self.lama.model_path.is_file():
+            repaired = self.lama.restore(Image.fromarray(rgb), neural_mask)
+            if self.gfpgan.model_path.is_file():
+                repaired = self.gfpgan.restore(repaired)
+            repaired = self._remove_residual_bright_pixels(repaired, neural_mask)
+            return StageResult(
+                "reparación",
+                repaired,
+                bool(np.any(np.asarray(repaired) != rgb)),
+            )
         if self.checkpoint_path.is_file():
             repaired_image = self._repair_with_model(rgb, mask)
             return StageResult(
@@ -175,7 +209,7 @@ class _DamageRepairStage:
                 repaired_image,
                 bool(np.any(np.asarray(repaired_image) != rgb)),
             )
-        repaired = cv2.inpaint(rgb, mask, 3, cv2.INPAINT_TELEA)
+        repaired = cv2.inpaint(rgb, mask, 3, cv2.INPAINT_NS)
         return StageResult("reparación", Image.fromarray(repaired), True)
 
 
@@ -229,7 +263,8 @@ class RestorationPipeline:
         self._stages = {
             "restore": _DeblurStage(model_cache_dir / "realesrgan"),
             "inpaint": _DamageRepairStage(
-                model_cache_dir.parent / "finetuned" / "inpainting_unet.pth"
+                model_cache_dir.parent / "finetuned" / "inpainting_unet.pth",
+                model_cache_dir,
             ),
             "colorize": _ColorizationStage(model_cache_dir / "colorization"),
         }

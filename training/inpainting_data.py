@@ -231,3 +231,87 @@ class InpaintingDataset(Dataset):
         mask_tensor = torch.from_numpy(mask.copy()).unsqueeze(0).float()
         masked_tensor = clean_tensor * (1 - mask_tensor)
         return masked_tensor, mask_tensor, clean_tensor
+
+
+class PairedInpaintingDataset(Dataset):
+    def __init__(
+        self,
+        clean_dir: str | Path,
+        damaged_dir: str | Path,
+        patch_size: int = 128,
+        seed: int = 42,
+        image_paths: list[Path] | None = None,
+        crops_per_image: int = 1,
+    ) -> None:
+        self.clean_dir = Path(clean_dir)
+        self.damaged_dir = Path(damaged_dir)
+        self.images = (
+            sorted(Path(path) for path in image_paths)
+            if image_paths is not None
+            else discover_images(self.clean_dir)
+        )
+        if not self.images:
+            raise FileNotFoundError(f"No hay imágenes limpias en {self.clean_dir}")
+        if patch_size < 16:
+            raise ValueError("patch_size debe ser al menos 16")
+        if crops_per_image < 1:
+            raise ValueError("crops-per-image debe ser positivo")
+        self.patch_size = patch_size
+        self.seed = seed
+        self.crops_per_image = crops_per_image
+        self.epoch = 0
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = epoch
+
+    def __len__(self) -> int:
+        return len(self.images) * self.crops_per_image
+
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        clean_path = self.images[index % len(self.images)]
+        damaged_name = clean_path.name.replace("_pristine.", "_damaged.")
+        damaged_path = self.damaged_dir / damaged_name
+        if not damaged_path.is_file():
+            raise FileNotFoundError(f"Falta la imagen dañada: {damaged_path}")
+
+        rng = np.random.default_rng(self.seed + self.epoch * 1_000_003 + index)
+        with Image.open(clean_path) as opened:
+            clean_image = ImageOps.exif_transpose(opened).convert("RGB")
+        with Image.open(damaged_path) as opened:
+            damaged_image = ImageOps.exif_transpose(opened).convert("RGB")
+        if clean_image.size != damaged_image.size:
+            damaged_image = damaged_image.resize(
+                clean_image.size,
+                Image.Resampling.LANCZOS,
+            )
+
+        width, height = clean_image.size
+        left = int(rng.integers(0, width - self.patch_size + 1))
+        top = int(rng.integers(0, height - self.patch_size + 1))
+        clean = np.asarray(
+            clean_image.crop(
+                (left, top, left + self.patch_size, top + self.patch_size)
+            ),
+            dtype=np.uint8,
+        )
+        damaged = np.asarray(
+            damaged_image.crop(
+                (left, top, left + self.patch_size, top + self.patch_size)
+            ),
+            dtype=np.uint8,
+        )
+        difference = cv2.cvtColor(cv2.absdiff(clean, damaged), cv2.COLOR_RGB2GRAY)
+        mask = cv2.threshold(difference, 20, 255, cv2.THRESH_BINARY)[1]
+        mask = cv2.morphologyEx(
+            mask,
+            cv2.MORPH_CLOSE,
+            np.ones((3, 3), np.uint8),
+        )
+        mask = (mask > 0).astype(np.float32)
+
+        clean_tensor = torch.from_numpy(clean.transpose(2, 0, 1).copy()).float() / 255.0
+        damaged_tensor = (
+            torch.from_numpy(damaged.transpose(2, 0, 1).copy()).float() / 255.0
+        )
+        mask_tensor = torch.from_numpy(mask.copy()).unsqueeze(0)
+        return damaged_tensor, mask_tensor, clean_tensor
