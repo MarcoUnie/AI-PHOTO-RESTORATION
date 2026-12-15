@@ -5,8 +5,10 @@ import torch
 from PIL import Image
 
 from models.inpainting_network import InpaintingUNet
+from models.damage_detector_network import DamageDetectorUNet
 from training.inpainting_data import (
     InpaintingDataset,
+    DamageDetectionDataset,
     PairedInpaintingDataset,
     build_resized_cache,
     generate_inpainting_mask,
@@ -18,6 +20,7 @@ from training.train_inpainting import (
     split_train_validation,
     validate_source_split,
 )
+from training.train_damage_detector import detector_loss, detector_metrics
 
 
 def test_synthetic_mask_is_binary_and_bounded():
@@ -65,6 +68,49 @@ def test_paired_dataset_uses_real_damage_mask(tmp_path):
     assert mask.shape == (1, 64, 64)
     assert torch.equal(masked[:, mask[0] == 0], target[:, mask[0] == 0])
     assert torch.count_nonzero(mask) > 100
+
+
+def test_damage_detection_dataset_returns_image_and_mask(tmp_path):
+    clean_dir = tmp_path / "train"
+    damaged_dir = tmp_path / "damaged" / "train"
+    clean_dir.mkdir()
+    damaged_dir.mkdir(parents=True)
+    clean = np.full((64, 64, 3), 128, dtype=np.uint8)
+    damaged = clean.copy()
+    damaged[20:44, 20:44] = 255
+    Image.fromarray(clean).save(clean_dir / "scene_pristine.png")
+    Image.fromarray(damaged).save(damaged_dir / "scene_damaged.png")
+
+    damaged_tensor, mask = DamageDetectionDataset(
+        clean_dir,
+        damaged_dir,
+        patch_size=64,
+    )[0]
+
+    assert damaged_tensor.shape == (3, 64, 64)
+    assert mask.shape == (1, 64, 64)
+    assert torch.count_nonzero(mask) > 100
+
+
+def test_damage_detector_network_preserves_dimensions():
+    model = DamageDetectorUNet(base_channels=4)
+    image = torch.rand(2, 3, 17, 21)
+
+    prediction = model(image)
+
+    assert prediction.shape == (2, 1, 17, 21)
+    assert 0 <= prediction.min() <= prediction.max() <= 1
+
+
+def test_damage_detector_metrics_penalize_false_positives():
+    target = torch.zeros(1, 1, 2, 2)
+    target[:, :, 0, 0] = 1
+    perfect = target.clone()
+    false_positive = torch.ones_like(target)
+
+    assert detector_metrics(perfect, target) == (1.0, 1.0, 1.0)
+    assert detector_metrics(false_positive, target)[0] < 1.0
+    assert detector_loss(perfect, target).item() < detector_loss(false_positive, target).item()
 
 
 def test_inpainting_unet_preserves_odd_input_dimensions():

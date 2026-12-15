@@ -119,19 +119,16 @@ def test_damage_stage_uses_neural_repair_when_available(tmp_path):
     stage = pipeline._stages["inpaint"]
     stage.lama.model_path = tmp_path / "big-lama.pt"
     stage.lama.model_path.touch()
-    stage.gfpgan.model_path = tmp_path / "GFPGANv1.4.pth"
-    stage.gfpgan.model_path.touch()
     stage.lama.restore = lambda image, mask: Image.fromarray(
         np.full((image.height, image.width, 3), 128, dtype=np.uint8)
     )
-    stage.gfpgan.restore = lambda image: image
     pixels = np.full((256, 256, 3), 128, dtype=np.uint8)
     cv2.rectangle(pixels, (80, 80), (176, 176), (255, 255, 255), -1)
 
     output, results = pipeline.run(Image.fromarray(pixels), ["inpaint"])
 
     assert results[0].changed
-    assert np.count_nonzero(np.max(np.asarray(output)[80:177, 80:177], axis=2) > 220) == 0
+    assert np.count_nonzero(np.max(np.asarray(output)[80:177, 80:177], axis=2) > 180) == 0
 
 
 def test_damage_stage_uses_trained_inpainting_checkpoint(tmp_path):

@@ -10,7 +10,6 @@ from PIL import Image
 
 from models.damage_detector import DamageMaskDetector
 from models.restoration_models import (
-    GFPGANRestorer,
     LaMaRestorer,
     RealESRGANRestorer,
 )
@@ -48,7 +47,6 @@ class _DamageRepairStage:
         if model_dir is None:
             model_dir = checkpoint_path.parent.parent / "pretrained"
         self.lama = LaMaRestorer(model_dir)
-        self.gfpgan = GFPGANRestorer(model_dir)
         self._model: InpaintingUNet | None = None
 
     def _load_model(self) -> None:
@@ -194,8 +192,6 @@ class _DamageRepairStage:
         neural_mask = bright_damage
         if neural_mask.any() and self.lama.model_path.is_file():
             repaired = self.lama.restore(Image.fromarray(rgb), neural_mask)
-            if self.gfpgan.model_path.is_file():
-                repaired = self.gfpgan.restore(repaired)
             repaired = self._remove_residual_bright_pixels(repaired, neural_mask)
             return StageResult(
                 "reparación",

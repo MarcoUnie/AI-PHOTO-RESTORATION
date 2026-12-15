@@ -62,7 +62,7 @@ class DamageMaskDetector:
             flat_bright,
             connectivity=8,
         )
-        mask = np.zeros(gray.shape, dtype=np.uint8)
+        candidates: list[tuple[int, int, int, int, int]] = []
         minimum_area = max(100, round(height * width * 0.001))
         for component in range(1, component_count):
             x, y, component_width, component_height, area = stats[component]
@@ -87,19 +87,16 @@ class DamageMaskDetector:
             required_brightness = 245 if in_central_hole_region else 190
             if float(pixels.max()) < required_brightness or float(pixels.mean()) < 180:
                 continue
-            mask[labels == component] = 255
+            candidates.append((area, x, y, component_width, component_height))
 
-        if not np.any(mask):
-            return mask
-        x, y, component_width, component_height = cv2.boundingRect(mask)
-        margin_x = max(20, round(component_width * 0.25))
-        margin_y = max(20, round(component_height * 0.25))
-        region = np.zeros(gray.shape, dtype=np.uint8)
-        region[
-            max(0, y - margin_y) : min(height, y + component_height + margin_y),
-            max(0, x - margin_x) : min(width, x + component_width + margin_x),
+        if not candidates:
+            return np.zeros(gray.shape, dtype=np.uint8)
+        _, x, y, component_width, component_height = max(candidates)
+        mask = np.zeros(gray.shape, dtype=np.uint8)
+        mask[
+            y : y + component_height,
+            x : x + component_width,
         ] = 255
-        mask = cv2.bitwise_or(mask, cv2.bitwise_and(bright, region))
         return cv2.dilate(mask, np.ones((11, 11), np.uint8))
 
     @classmethod
