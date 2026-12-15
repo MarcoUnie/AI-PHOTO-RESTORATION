@@ -19,6 +19,22 @@ class _DoubleConv(nn.Module):
         return self.layers(inputs)
 
 
+class _DilatedResidualBlock(nn.Module):
+    """Widens the receptive field at the bottleneck without more downsampling."""
+
+    def __init__(self, channels: int, dilation: int) -> None:
+        super().__init__()
+        self.layers = nn.Sequential(
+            nn.Conv2d(channels, channels, 3, padding=dilation, dilation=dilation),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(channels, channels, 3, padding=1),
+        )
+        self.activation = nn.ReLU(inplace=True)
+
+    def forward(self, inputs: torch.Tensor) -> torch.Tensor:
+        return self.activation(inputs + self.layers(inputs))
+
+
 class InpaintingUNet(nn.Module):
     def __init__(self, base_channels: int = 32) -> None:
         super().__init__()
@@ -40,6 +56,7 @@ class InpaintingUNet(nn.Module):
             nn.Conv2d(channels * 4, channels * 8, 3, stride=2, padding=1),
             nn.ReLU(inplace=True),
             _DoubleConv(channels * 8, channels * 8),
+            *(_DilatedResidualBlock(channels * 8, dilation) for dilation in (2, 4, 8)),
         )
         self.up3 = nn.ConvTranspose2d(channels * 8, channels * 4, 2, stride=2)
         self.decoder3 = _DoubleConv(channels * 8, channels * 4)

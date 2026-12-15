@@ -240,3 +240,23 @@ def test_worker_emits_visible_progress_and_result(tmp_path, monkeypatch):
     assert "Preparando imagen" in statuses
     assert statuses[-1] == "Procesamiento completado"
     assert results[0].size == (64, 64)
+
+def test_tiled_inpainting_only_changes_masked_pixels_on_large_images(tmp_path):
+    from services.restoration_pipeline import _DamageRepairStage
+
+    model = InpaintingUNet(base_channels=4)
+    with torch.no_grad():
+        model.output.weight.zero_()
+        model.output.bias.fill_(10)
+    checkpoint = tmp_path / "inpainting_unet.pth"
+    torch.save({"state_dict": model.state_dict(), "base_channels": 4}, checkpoint)
+    stage = _DamageRepairStage(checkpoint)
+    rng = np.random.default_rng(0)
+    pixels = rng.integers(0, 200, (900, 1000, 3), dtype=np.uint8)
+    mask = np.zeros((900, 1000), dtype=np.uint8)
+    cv2.line(mask, (0, 880), (990, 5), 255, 5)
+
+    repaired = np.asarray(stage._repair_with_model(pixels, mask))
+
+    assert np.array_equal(repaired[mask == 0], pixels[mask == 0])
+    assert np.all(repaired[mask > 0] == 255)

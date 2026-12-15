@@ -35,6 +35,9 @@ class _DeblurStage:
 
 
 class _DamageRepairStage:
+    TILE_SIZE = 384
+    TILE_CONTEXT = 64
+
     def __init__(self, checkpoint_path: Path) -> None:
         self.checkpoint_path = checkpoint_path
         self._model: InpaintingUNet | None = None
@@ -73,18 +76,36 @@ class _DamageRepairStage:
             raise RuntimeError(f"No se pudo cargar el checkpoint: {self.checkpoint_path}")
         import torch
 
-        rgb_tensor = torch.from_numpy(image.transpose(2, 0, 1).copy())
-        rgb_tensor = rgb_tensor.unsqueeze(0).float() / 255.0
-        mask_tensor = torch.from_numpy((mask > 0).astype(np.float32))
-        mask_tensor = mask_tensor.unsqueeze(0).unsqueeze(0)
-        with torch.inference_mode():
-            prediction = model(rgb_tensor, mask_tensor)[0]
-        prediction_array = prediction.permute(1, 2, 0).numpy()
-        repaired = np.where(
-            (mask > 0)[:, :, None],
-            np.rint(prediction_array * 255).astype(np.uint8),
-            image,
-        )
+        holes = mask > 0
+        height, width = holes.shape
+        tile, context = self.TILE_SIZE, self.TILE_CONTEXT
+        repaired = image.copy()
+        # Process the image in tiles with surrounding context so large (post-x4)
+        # images do not exhaust memory; tiles without damage are skipped.
+        for top in range(0, height, tile):
+            for left in range(0, width, tile):
+                bottom = min(height, top + tile)
+                right = min(width, left + tile)
+                core = holes[top:bottom, left:right]
+                if not core.any():
+                    continue
+                y0, x0 = max(0, top - context), max(0, left - context)
+                y1, x1 = min(height, bottom + context), min(width, right + context)
+                rgb_tensor = torch.from_numpy(image[y0:y1, x0:x1].transpose(2, 0, 1).copy())
+                rgb_tensor = rgb_tensor.unsqueeze(0).float() / 255.0
+                mask_tensor = torch.from_numpy(holes[y0:y1, x0:x1].astype(np.float32))
+                mask_tensor = mask_tensor.unsqueeze(0).unsqueeze(0)
+                with torch.inference_mode():
+                    prediction = model(rgb_tensor, mask_tensor)[0]
+                prediction_array = np.rint(
+                    prediction.permute(1, 2, 0).numpy() * 255
+                ).astype(np.uint8)
+                predicted_core = prediction_array[
+                    top - y0 : top - y0 + (bottom - top),
+                    left - x0 : left - x0 + (right - left),
+                ]
+                target = repaired[top:bottom, left:right]
+                target[core] = predicted_core[core]
         return Image.fromarray(repaired)
 
     def run(self, image: Image.Image) -> StageResult:

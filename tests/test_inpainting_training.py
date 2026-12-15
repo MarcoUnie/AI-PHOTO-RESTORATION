@@ -1,12 +1,19 @@
+import cv2
 import numpy as np
 import pytest
 import torch
 from PIL import Image
 
 from models.inpainting_network import InpaintingUNet
-from training.inpainting_data import InpaintingDataset, generate_inpainting_mask
+from training.inpainting_data import (
+    InpaintingDataset,
+    build_resized_cache,
+    generate_inpainting_mask,
+)
 from training.train_inpainting import (
+    inpainting_loss,
     masked_l1_loss,
+    resolve_device,
     split_train_validation,
     validate_source_split,
 )
@@ -89,3 +96,58 @@ def test_train_validation_split_keeps_duplicate_files_together(tmp_path):
     assert not (set(train_files) & set(validation_files))
     duplicate_group = set(groups["hash-0"])
     assert duplicate_group <= set(train_files) or duplicate_group <= set(validation_files)
+
+
+def test_inpainting_loss_is_zero_for_perfect_fill_and_penalises_flat_fill():
+    clean = torch.rand(2, 3, 32, 32)
+    mask = torch.zeros(2, 1, 32, 32)
+    mask[:, :, 8:24, 8:24] = 1
+
+    assert inpainting_loss(clean.clone(), clean, mask).item() == pytest.approx(0, abs=1e-7)
+    flat = torch.full_like(clean, float(clean.mean()))
+    assert inpainting_loss(flat, clean, mask).item() > masked_l1_loss(flat, clean, mask).item()
+
+
+def test_dataset_repeats_crops_and_applies_grayscale(tmp_path):
+    images = tmp_path / "train"
+    images.mkdir()
+    Image.new("RGB", (64, 48), (200, 40, 10)).save(images / "scene.png")
+    dataset = InpaintingDataset(
+        images,
+        patch_size=16,
+        crops_per_image=3,
+        scale_range=(0.5, 1.0),
+        grayscale_probability=1.0,
+    )
+
+    assert len(dataset) == 3
+    _, _, clean = dataset[2]
+    assert torch.equal(clean[0], clean[1]) and torch.equal(clean[1], clean[2])
+
+
+def test_resized_cache_limits_longest_side(tmp_path):
+    source = tmp_path / "big.png"
+    Image.new("RGB", (300, 120), "teal").save(source)
+
+    cached = build_resized_cache([source], tmp_path / "cache", max_side=100)
+
+    with Image.open(cached[0]) as image:
+        assert max(image.size) == 100
+    assert build_resized_cache([source], tmp_path / "cache", max_side=100) == cached
+
+
+def test_masks_include_thin_scratches():
+    rng = np.random.default_rng(3)
+    thin = 0
+    for _ in range(50):
+        mask = generate_inpainting_mask(256, 256, rng)
+        eroded = cv2.erode(mask, np.ones((7, 7), np.uint8))
+        thin += int(np.count_nonzero(eroded) < 0.5 * np.count_nonzero(mask))
+    assert thin > 5
+
+
+def test_resolve_device_rejects_unavailable_cuda(monkeypatch):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    with pytest.raises(ValueError, match="CUDA"):
+        resolve_device("cuda")
+    assert resolve_device("cpu").type == "cpu"
