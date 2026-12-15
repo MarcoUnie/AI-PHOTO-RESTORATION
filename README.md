@@ -3,8 +3,9 @@
 Aplicación de escritorio para restaurar fotografías antiguas mediante un flujo ordenado:
 
 1. Real-ESRGAN para desenfoque y recuperación de detalle.
-2. Un U-Net entrenable para rellenar zonas detectadas; OpenCV Inpainting se mantiene como
-   alternativa hasta que exista un checkpoint entrenado.
+2. Reparación con LaMa para huecos brillantes cuando sus pesos están disponibles; si no,
+   usa el U-Net propio cuando existe su checkpoint y, en último caso, OpenCV Inpainting
+   (Navier-Stokes). La detección de daños es heurística.
 3. DeOldify Stable para colorización.
 
 Cuando se aplica reparación, Real-ESRGAN ejecuta una segunda pasada final antes de la
@@ -42,6 +43,7 @@ Los pesos se guardan fuera de Git en `models/pretrained/`:
 
 - `realesrgan/RealESRGAN_x4plus.pth`
 - `deoldify/models/ColorizeStable_gen.pth`
+- `lama/big-lama.pt` (opcional; reparación de huecos brillantes)
 
 DeOldify se ejecuta en `.venv-deoldify`, un entorno separado con Python 3.8 para no
 alterar las dependencias de los demás modelos. El script de preparación descarga
@@ -49,8 +51,18 @@ el código y sus pesos Stable. DeOldify está archivado y Windows no es oficialm
 compatible; esta integración aislada puede requerir ajustes en otros equipos. La primera
 ejecución también descarga la base ResNet101 de PyTorch (aprox. 171 MB).
 
-La aplicación falla explícitamente si falta un peso requerido. No sustituye los modelos por
-simulaciones.
+Las etapas que requieren un modelo externo informan si faltan sus pesos. La reparación
+conserva sus alternativas; no sustituye los modelos por simulaciones.
+
+## Datasets y evaluación
+
+El proyecto incluye utilidades para descubrir imágenes, detectar duplicados exactos,
+generar particiones reproducibles y preparar/evaluar tareas experimentales. Consulta
+[datasets/README.md](datasets/README.md) y los documentos de `training/`. Las carpetas de
+datos se crean al preparar un conjunto; no se descargan datasets al iniciar la aplicación.
+Los scripts de preparación que descargan datos deben ejecutarse explícitamente. La ruta
+`Settings.datasets_dir` es configurable, aunque los scripts pueden aceptar sus propias
+rutas.
 
 ## Uso
 

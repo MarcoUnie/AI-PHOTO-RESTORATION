@@ -1,7 +1,8 @@
 """Evaluate the inpainting checkpoint once on the retained test split.
 
 Each test image is reduced, given a reproducible synthetic mask, and filled by the U-Net
-and by OpenCV Telea (the app's fallback). Metrics are measured inside the mask only.
+and by OpenCV Telea. The app uses Navier-Stokes as its OpenCV fallback. Metrics are measured
+inside the mask only.
 """
 
 import argparse
