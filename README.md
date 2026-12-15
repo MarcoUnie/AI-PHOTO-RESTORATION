@@ -66,5 +66,5 @@ etapas y las ejecuta en el orden fijo, aunque las opciones se marquen en otro or
 
 ## Limitaciones
 
-- La reparación detecta daños visibles mediante análisis de contraste y líneas; no puede reconstruir detalles que no existen en la imagen.
+- La reparación busca áreas blancas con contraste local y grietas en varias orientaciones; la detección automática puede omitir daños de bajo contraste y no reconstruye detalles que no existen en la imagen.
 - La colorización requiere pesos externos compatibles y no debe considerarse una reconstrucción histórica exacta.

@@ -97,6 +97,69 @@ def test_damage_detector_recognizes_flat_bright_hole():
     assert np.count_nonzero(damage) > 5000
 
 
+def test_damage_detector_recognizes_multiple_bright_holes_across_image():
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    centers = ((30, 30), (210, 30), (30, 190), (200, 190))
+    for center_x, center_y in centers:
+        cv2.rectangle(
+            gray,
+            (center_x, center_y),
+            (center_x + 39, center_y + 39),
+            255,
+            -1,
+        )
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert all(white_hole[y + 20, x + 20] > 0 for x, y in centers)
+
+
+def test_damage_detector_recognizes_small_off_center_bright_hole():
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    cv2.rectangle(gray, (12, 12), (27, 27), 255, -1)
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert white_hole[20, 20] > 0
+
+
+@pytest.mark.parametrize("size", (1, 2))
+def test_damage_detector_recognizes_tiny_bright_holes(size):
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    gray[100 : 100 + size, 100 : 100 + size] = 255
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert white_hole[100, 100] > 0
+
+
+@pytest.mark.parametrize("angle", range(0, 180, 22))
+def test_damage_detector_recognizes_dark_cracks_at_all_angles(angle):
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    radians = np.deg2rad(angle)
+    start = (
+        round(128 - 90 * np.cos(radians)),
+        round(128 - 90 * np.sin(radians)),
+    )
+    end = (
+        round(128 + 90 * np.cos(radians)),
+        round(128 + 90 * np.sin(radians)),
+    )
+    cv2.line(gray, start, end, 20, 3)
+
+    line_damage = DamageMaskDetector._line_damage(gray)
+
+    assert line_damage[128, 128] > 0
+
+
 def test_residual_bright_pixels_are_capped_below_white(tmp_path):
     from services.restoration_pipeline import _DamageRepairStage
 
