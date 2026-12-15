@@ -38,14 +38,6 @@ class ModelManager:
                 (base / "realesrgan" / "RealESRGAN_x4plus.pth").is_file(),
                 "https://github.com/xinntao/Real-ESRGAN",
             ),
-            "gfpgan": ModelInfo(
-                "gfpgan",
-                "GFPGAN",
-                "face_restoration",
-                base / "gfpgan",
-                (base / "gfpgan" / "GFPGANv1.4.pth").is_file(),
-                "https://github.com/TencentARC/GFPGAN",
-            ),
             "colorization": ModelInfo(
                 "colorization",
                 "Zhang et al.",

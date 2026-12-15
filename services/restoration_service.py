@@ -6,7 +6,7 @@ from typing import Iterable
 from services.restoration_pipeline import PIPELINE_ORDER
 
 
-TASK_NAMES = ("restore", "inpaint", "face_restore", "colorize")
+TASK_NAMES = ("restore", "inpaint", "colorize")
 
 
 @dataclass

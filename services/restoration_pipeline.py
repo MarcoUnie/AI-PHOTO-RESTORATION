@@ -2,16 +2,19 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import TYPE_CHECKING, Callable
 
 import cv2
 import numpy as np
 from PIL import Image
 
-from models.restoration_models import GFPGANRestorer, RealESRGANRestorer
+from models.restoration_models import RealESRGANRestorer
+
+if TYPE_CHECKING:
+    from models.inpainting_network import InpaintingUNet
 
 
-PIPELINE_ORDER = ("restore", "inpaint", "face_restore", "colorize")
+PIPELINE_ORDER = ("restore", "inpaint", "colorize")
 
 
 @dataclass(frozen=True)
@@ -27,13 +30,64 @@ class _DeblurStage:
 
     def run(self, image: Image.Image) -> StageResult:
         restored = self.restorer.restore(image)
-        changed = np.any(np.asarray(restored) != np.asarray(image))
+        changed = bool(np.any(np.asarray(restored) != np.asarray(image)))
         return StageResult("desenfoque", restored, changed)
 
 
 class _DamageRepairStage:
-    @staticmethod
-    def run(image: Image.Image) -> StageResult:
+    def __init__(self, checkpoint_path: Path) -> None:
+        self.checkpoint_path = checkpoint_path
+        self._model: InpaintingUNet | None = None
+
+    def _load_model(self) -> None:
+        if self._model is not None:
+            return
+        try:
+            import torch
+            from models.inpainting_network import InpaintingUNet
+        except ImportError as exc:
+            raise RuntimeError(
+                "El checkpoint de inpainting requiere PyTorch; instala requirements-ai.txt"
+            ) from exc
+
+        checkpoint = torch.load(
+            self.checkpoint_path,
+            map_location="cpu",
+            weights_only=True,
+        )
+        if (
+            not isinstance(checkpoint, dict)
+            or not isinstance(checkpoint.get("base_channels"), int)
+            or not isinstance(checkpoint.get("state_dict"), dict)
+        ):
+            raise ValueError(f"Checkpoint de inpainting inválido: {self.checkpoint_path}")
+        model = InpaintingUNet(base_channels=checkpoint["base_channels"])
+        model.load_state_dict(checkpoint["state_dict"], strict=True)
+        model.eval()
+        self._model = model
+
+    def _repair_with_model(self, image: np.ndarray, mask: np.ndarray) -> Image.Image:
+        self._load_model()
+        model = self._model
+        if model is None:
+            raise RuntimeError(f"No se pudo cargar el checkpoint: {self.checkpoint_path}")
+        import torch
+
+        rgb_tensor = torch.from_numpy(image.transpose(2, 0, 1).copy())
+        rgb_tensor = rgb_tensor.unsqueeze(0).float() / 255.0
+        mask_tensor = torch.from_numpy((mask > 0).astype(np.float32))
+        mask_tensor = mask_tensor.unsqueeze(0).unsqueeze(0)
+        with torch.inference_mode():
+            prediction = model(rgb_tensor, mask_tensor)[0]
+        prediction_array = prediction.permute(1, 2, 0).numpy()
+        repaired = np.where(
+            (mask > 0)[:, :, None],
+            np.rint(prediction_array * 255).astype(np.uint8),
+            image,
+        )
+        return Image.fromarray(repaired)
+
+    def run(self, image: Image.Image) -> StageResult:
         rgb = np.asarray(image)
         gray = cv2.cvtColor(rgb, cv2.COLOR_RGB2GRAY)
         local_mean = cv2.GaussianBlur(gray, (0, 0), 7)
@@ -72,32 +126,36 @@ class _DamageRepairStage:
         diagonal_mask = np.zeros(gray.shape, dtype=np.uint8)
         diagonal = 0
         if diagonal_lines is not None:
-            for line in diagonal_lines:
-                x1, y1, x2, y2 = map(int, line[0])
+            lines = np.asarray(diagonal_lines).reshape(-1, 4)
+            for line in lines:
+                x1, y1, x2, y2 = map(int, line)
                 length = float(np.hypot(x2 - x1, y2 - y1))
                 if length < min(rgb.shape[:2]) * 0.45:
                     continue
                 if min(x1, x2) <= 2 or max(x1, x2) >= gray.shape[1] - 2:
                     continue
-                cv2.line(diagonal_mask, (x1, y1), (x2, y2), 255, 6)
+                cv2.line(
+                    diagonal_mask,
+                    (x1, y1),
+                    (x2, y2),
+                    (255.0, 255.0, 255.0, 255.0),
+                    6,
+                )
                 diagonal += 1
         if diagonal:
             mask = diagonal_mask
         damage_ratio = float(np.count_nonzero(mask)) / mask.size
         if damage_ratio < 0.0002 or damage_ratio > 0.18:
             return StageResult("reparación", image.copy(), False)
+        if self.checkpoint_path.is_file():
+            repaired_image = self._repair_with_model(rgb, mask)
+            return StageResult(
+                "reparación",
+                repaired_image,
+                bool(np.any(np.asarray(repaired_image) != rgb)),
+            )
         repaired = cv2.inpaint(rgb, mask, 3, cv2.INPAINT_TELEA)
         return StageResult("reparación", Image.fromarray(repaired), True)
-
-
-class _FaceRestorationStage:
-    def __init__(self, model_dir: Path) -> None:
-        self.restorer = GFPGANRestorer(model_dir)
-
-    def run(self, image: Image.Image) -> StageResult:
-        restored = self.restorer.restore(image)
-        changed = np.any(np.asarray(restored) != np.asarray(image))
-        return StageResult("caras", restored, changed)
 
 
 class _ColorizationStage:
@@ -149,8 +207,9 @@ class RestorationPipeline:
     def __init__(self, model_cache_dir: Path) -> None:
         self._stages = {
             "restore": _DeblurStage(model_cache_dir / "realesrgan"),
-            "inpaint": _DamageRepairStage(),
-            "face_restore": _FaceRestorationStage(model_cache_dir / "gfpgan"),
+            "inpaint": _DamageRepairStage(
+                model_cache_dir.parent / "finetuned" / "inpainting_unet.pth"
+            ),
             "colorize": _ColorizationStage(model_cache_dir / "colorization"),
         }
 
@@ -170,7 +229,7 @@ class RestorationPipeline:
             for task in PIPELINE_ORDER
             if task in tasks and task != "colorize"
         ]
-        needs_final_deblur = bool({"inpaint", "face_restore"} & set(tasks))
+        needs_final_deblur = "inpaint" in tasks
         if needs_final_deblur:
             selected.append("restore")
         if "colorize" in tasks:

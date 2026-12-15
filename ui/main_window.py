@@ -5,8 +5,8 @@ from pathlib import Path
 from PIL import Image
 from PySide6.QtCore import QThreadPool
 from PySide6.QtWidgets import (
-    QApplication,
     QCheckBox,
+    QDialog,
     QFileDialog,
     QHBoxLayout,
     QLabel,
@@ -21,12 +21,12 @@ from PySide6.QtWidgets import (
 )
 
 from config.settings import Settings
-from core.image_analyzer import ImageAnalyzer
 from core.image_loader import ImageLoader
 from core.image_exporter import ImageExporter
 from models.model_manager import ModelManager
 from services.processing_worker import ProcessingWorker
 from services.restoration_service import RestorationFlow
+from ui.crop_dialog import CropDialog
 from ui.image_viewer import ImageViewer
 
 
@@ -35,9 +35,8 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.settings = settings
         self.model_manager = ModelManager(settings.model_cache_dir)
-        self.original_image: Image.Image | None = None
+        self.input_image: Image.Image | None = None
         self.processed_image: Image.Image | None = None
-        self.photo_region: tuple[int, int, int, int] | None = None
         self._worker: ProcessingWorker | None = None
 
         self.setWindowTitle("AI PHOTO RESTORATION")
@@ -64,10 +63,15 @@ class MainWindow(QMainWindow):
 
         tools = QVBoxLayout()
         tools.addWidget(QLabel("Herramientas"))
+        self.crop_button = QPushButton("Recortar imagen")
+        self.crop_button.setObjectName("toolButton")
+        self.crop_button.setEnabled(False)
+        self.crop_button.clicked.connect(self.crop_image)
+        tools.addWidget(self.crop_button)
+
         tool_actions = (
             ("restore", "Desenfocar fotografía"),
             ("inpaint", "Reparar zonas"),
-            ("face_restore", "Mejorar rostro"),
             ("colorize", "Colorear fotografía"),
         )
         for task, text in tool_actions:
@@ -91,10 +95,17 @@ class MainWindow(QMainWindow):
 
         center = QVBoxLayout()
         viewers = QHBoxLayout()
-        self.original_viewer = ImageViewer("Original")
+        input_column = QVBoxLayout()
+        input_column.addWidget(QLabel("Entrada (antes de procesar)"))
+        self.input_viewer = ImageViewer("Entrada")
+        input_column.addWidget(self.input_viewer)
+        viewers.addLayout(input_column)
+
+        result_column = QVBoxLayout()
+        result_column.addWidget(QLabel("Resultado procesado"))
         self.processed_viewer = ImageViewer("Procesada")
-        viewers.addWidget(self.original_viewer)
-        viewers.addWidget(self.processed_viewer)
+        result_column.addWidget(self.processed_viewer)
+        viewers.addLayout(result_column)
         center.addLayout(viewers)
         center_widget = QWidget()
         center_widget.setLayout(center)
@@ -106,7 +117,6 @@ class MainWindow(QMainWindow):
         labels = (
             ("restore", "Restaurar fotografía"),
             ("inpaint", "Reparar zonas"),
-            ("face_restore", "Mejorar rostro"),
             ("colorize", "Colorear fotografía"),
         )
         for key, label in labels:
@@ -115,7 +125,7 @@ class MainWindow(QMainWindow):
             options.addWidget(check)
 
         options.addWidget(QLabel("Orden fijo"))
-        options.addWidget(QLabel("1. Desenfoque\n2. Reparación\n3. Caras\n4. Colorización"))
+        options.addWidget(QLabel("1. Desenfoque\n2. Reparación\n3. Colorización"))
 
         self.process_button = QPushButton("Iniciar procesamiento")
         self.process_button.clicked.connect(self.start_processing)
@@ -163,21 +173,35 @@ class MainWindow(QMainWindow):
             return
         try:
             loaded = ImageLoader.load(filename)
-            analysis = ImageAnalyzer.analyze(loaded.image)
-            self.original_image = analysis.image
-            self.photo_region = analysis.region
+            self.input_image = loaded.image.copy()
             self.processed_image = None
-            self.original_viewer.set_pillow_image(self.original_image)
+            self.input_viewer.set_pillow_image(self.input_image)
             self.processed_viewer.set_pillow_image(None)
-            if analysis.cropped:
-                self.status_label.setText("Fotografía detectada y recortada")
-            else:
-                self.status_label.setText("Fotografía detectada")
+            self.crop_button.setEnabled(True)
+            self.status_label.setText("Fotografía cargada")
             self.statusBar().showMessage(
                 f"{loaded.path.name} - {loaded.image.width} x {loaded.image.height}"
             )
         except ValueError as exc:
             QMessageBox.critical(self, "Error al abrir", str(exc))
+
+    def crop_image(self) -> None:
+        if self.input_image is None:
+            return
+        dialog = CropDialog(self.input_image, self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        cropped = dialog.cropped_image()
+        if cropped is None:
+            return
+        self.input_image = cropped
+        self.processed_image = None
+        self.input_viewer.set_pillow_image(cropped)
+        self.processed_viewer.set_pillow_image(None)
+        self.status_label.setText("Fotografía recortada")
+        self.statusBar().showMessage(
+            f"Entrada recortada - {cropped.width} x {cropped.height}"
+        )
 
     def save_image(self) -> None:
         if self.processed_image is None:
@@ -198,7 +222,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Error al guardar", str(exc))
 
     def start_processing(self) -> None:
-        if self.original_image is None:
+        if self.input_image is None:
             QMessageBox.information(self, "Procesamiento", "Importa una fotografía primero.")
             return
         names = [key for key, check in self.task_checks.items() if check.isChecked()]
@@ -216,7 +240,7 @@ class MainWindow(QMainWindow):
         self.progress_bar.setFormat("1%")
         self.status_label.setText("Procesando")
         worker = ProcessingWorker(
-            self.original_image,
+            self.input_image,
             flow.ordered_tasks(),
             self.settings.model_cache_dir,
         )

@@ -20,3 +20,9 @@ Este flujo no descarga hasta que se ejecuta explícitamente el comando de prepar
 
 La división es reproducible, 80 % train / 20 % test, con semilla 42 por defecto. Los duplicados
 exactos se agrupan antes de dividir para evitar fuga entre particiones.
+
+## Inpainting experimental
+
+Consulta [`../training/INPAINTING_PIPELINE.md`](../training/INPAINTING_PIPELINE.md) para la
+estructura de imágenes limpias y el flujo de entrenamiento con máscaras sintéticas. No se
+descarga ningún dataset automáticamente.

@@ -55,38 +55,3 @@ class RealESRGANRestorer:
         restored_bgr, _ = self._restorer.enhance(bgr, outscale=1)
         restored_rgb = cv2.cvtColor(restored_bgr, cv2.COLOR_BGR2RGB)
         return Image.fromarray(restored_rgb)
-
-
-class GFPGANRestorer:
-    def __init__(self, model_dir: Path) -> None:
-        self.model_path = model_dir / "GFPGANv1.4.pth"
-        self._restorer = None
-
-    def restore(self, image: Image.Image) -> Image.Image:
-        if not self.model_path.is_file():
-            raise FileNotFoundError(f"Falta el modelo GFPGAN: {self.model_path}")
-        if self._restorer is None:
-            _patch_basicsr_torchvision_compatibility()
-            from gfpgan import GFPGANer
-
-            self._restorer = GFPGANer(
-                model_path=str(self.model_path),
-                upscale=1,
-                arch="clean",
-                channel_multiplier=2,
-                bg_upsampler=None,
-                device="cpu",
-            )
-
-        rgb = np.asarray(image.convert("RGB"))
-        bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        _, _, restored_bgr = self._restorer.enhance(
-            bgr,
-            has_aligned=False,
-            only_center_face=False,
-            paste_back=True,
-        )
-        if restored_bgr is None:
-            raise RuntimeError("GFPGAN no produjo una imagen restaurada")
-        restored_rgb = cv2.cvtColor(restored_bgr, cv2.COLOR_BGR2RGB)
-        return Image.fromarray(restored_rgb)

@@ -36,3 +36,18 @@ def test_openphoto_preparation_creates_reproducible_80_20_split(tmp_path):
 def test_openphoto_preparation_rejects_empty_rows(tmp_path):
     with pytest.raises(ValueError, match="no contiene filas"):
         prepare([], tmp_path)
+
+
+def test_openphoto_preparation_consumes_row_generator_incrementally(tmp_path):
+    rows = (
+        {
+            "pristine_image": Image.new("RGB", (16, 16), (index * 20, 0, 0)),
+            "damaged_image": Image.new("RGB", (16, 16), (0, index * 20, 0)),
+        }
+        for index in range(4)
+    )
+
+    summary = prepare(rows, tmp_path / "streamed", total_rows=4)
+
+    assert summary["train_images"] == 3
+    assert summary["test_images"] == 1

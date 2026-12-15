@@ -2,8 +2,9 @@ from PIL import Image
 import cv2
 import numpy as np
 import pytest
+import torch
 
-from core.image_analyzer import ImageAnalyzer
+from models.inpainting_network import InpaintingUNet
 from services.restoration_pipeline import RestorationPipeline
 from services.restoration_service import RestorationFlow
 from services.processing_worker import ProcessingWorker
@@ -22,28 +23,24 @@ def stub_pipeline(tmp_path):
     pipeline._stages = {
         "restore": StubStage("desenfoque"),
         "inpaint": StubStage("reparación"),
-        "face_restore": StubStage("caras"),
         "colorize": StubStage("colorización"),
     }
     return pipeline
 
 
 def test_flow_always_uses_required_model_order():
-    flow = RestorationFlow.from_names(["colorize", "face_restore", "inpaint", "restore"])
+    flow = RestorationFlow.from_names(["colorize", "inpaint", "restore"])
 
-    assert flow.ordered_tasks() == ["restore", "inpaint", "face_restore", "colorize"]
+    assert flow.ordered_tasks() == ["restore", "inpaint", "colorize"]
 
 
-def test_analyzer_crops_photo_from_scan():
-    scan = Image.new("RGB", (200, 160), "white")
-    photo = Image.new("RGB", (100, 80), "navy")
-    scan.paste(photo, (50, 40))
+def test_face_restoration_is_not_a_supported_task(tmp_path):
+    with pytest.raises(ValueError, match="Tareas desconocidas: face_restore"):
+        RestorationFlow.from_names(["face_restore"])
 
-    analysis = ImageAnalyzer.analyze(scan)
-
-    assert analysis.cropped
-    assert analysis.image.size == (100, 80)
-    assert analysis.region == (50, 40, 100, 80)
+    pipeline = stub_pipeline(tmp_path)
+    with pytest.raises(ValueError, match="Tareas desconocidas: face_restore"):
+        pipeline.run(Image.new("RGB", (32, 32)), ["face_restore"])
 
 
 def test_damage_stage_removes_long_diagonal_line(tmp_path):
@@ -60,17 +57,40 @@ def test_damage_stage_removes_long_diagonal_line(tmp_path):
     assert np.count_nonzero(np.asarray(output) != pixels) > 100
 
 
+def test_damage_stage_uses_trained_inpainting_checkpoint(tmp_path):
+    checkpoint_dir = tmp_path / "finetuned"
+    checkpoint_dir.mkdir()
+    model = InpaintingUNet(base_channels=4)
+    with torch.no_grad():
+        model.output.weight.zero_()
+        model.output.bias.fill_(10)
+    torch.save(
+        {"state_dict": model.state_dict(), "base_channels": 4},
+        checkpoint_dir / "inpainting_unet.pth",
+    )
+    pipeline = RestorationPipeline(tmp_path / "pretrained")
+    image = Image.new("RGB", (256, 256), "gray")
+    pixels = np.asarray(image).copy()
+    cv2.line(pixels, (20, 220), (235, 35), (230, 230, 230), 4)
+
+    result = pipeline._stages["inpaint"].run(Image.fromarray(pixels))
+    restored = np.asarray(result.image)
+
+    assert result.changed
+    assert tuple(restored[10, 10]) == tuple(pixels[10, 10])
+    assert tuple(restored[128, 128]) == (255, 255, 255)
+
+
 def test_pipeline_runs_selected_stages_in_required_order(tmp_path):
     pipeline = stub_pipeline(tmp_path)
     image = Image.new("RGB", (64, 64), "gray")
 
-    output, results = pipeline.run(image, ["face_restore", "inpaint", "restore"])
+    output, results = pipeline.run(image, ["inpaint", "restore"])
 
     assert output.size == image.size
     assert [result.name for result in results] == [
         "desenfoque",
         "reparación",
-        "caras",
         "desenfoque final",
     ]
 
@@ -81,14 +101,13 @@ def test_pipeline_runs_final_deblur_after_repairs(tmp_path):
 
     output, results = pipeline.run(
         image,
-        ["restore", "inpaint", "face_restore", "colorize"],
+        ["restore", "inpaint", "colorize"],
     )
 
     assert output.size == image.size
     assert [result.name for result in results] == [
         "desenfoque",
         "reparación",
-        "caras",
         "desenfoque final",
         "colorización",
     ]
@@ -152,14 +171,13 @@ def test_complete_flow_contains_every_restoration_stage(tmp_path):
 
     output, results = pipeline.run(
         image,
-        ["restore", "inpaint", "face_restore", "colorize"],
+        ["restore", "inpaint", "colorize"],
     )
 
     assert output.size == image.size
     assert [result.name for result in results] == [
         "desenfoque",
         "reparación",
-        "caras",
         "desenfoque final",
         "colorización",
     ]
@@ -172,7 +190,7 @@ def test_pipeline_reports_progress_for_each_stage(tmp_path):
 
     output, results = pipeline.run(
         image,
-        ["restore", "face_restore"],
+        ["restore", "inpaint"],
         progress_callback=lambda task, value: progress.append((task, value)),
     )
 
@@ -180,14 +198,14 @@ def test_pipeline_reports_progress_for_each_stage(tmp_path):
     assert progress == [
         ("restore", 1),
         ("restore", 33),
-        ("face_restore", 33),
-        ("face_restore", 67),
+        ("inpaint", 33),
+        ("inpaint", 67),
         ("restore", 67),
         ("restore", 100),
     ]
     assert [result.name for result in results] == [
         "desenfoque",
-        "caras",
+        "reparación",
         "desenfoque final",
     ]
 
@@ -219,6 +237,6 @@ def test_worker_emits_visible_progress_and_result(tmp_path, monkeypatch):
 
     assert progress[0] == 1
     assert progress[-1] == 100
-    assert "Analizando imagen" in statuses
+    assert "Preparando imagen" in statuses
     assert statuses[-1] == "Procesamiento completado"
     assert results[0].size == (64, 64)

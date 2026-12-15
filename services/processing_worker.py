@@ -35,7 +35,7 @@ class ProcessingWorker(QRunnable):
             pipeline = RestorationPipeline(self.model_cache_dir)
             image = self.source.copy()
             self.signals.progress.emit(1)
-            self.signals.status.emit("Analizando imagen")
+            self.signals.status.emit("Preparando imagen")
             for task in self.tasks:
                 if self._cancelled:
                     self.signals.status.emit("Procesamiento cancelado")
