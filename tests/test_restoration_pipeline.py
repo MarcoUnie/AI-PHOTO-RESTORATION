@@ -97,6 +97,94 @@ def test_damage_detector_recognizes_flat_bright_hole():
     assert np.count_nonzero(damage) > 5000
 
 
+def test_damage_detector_recognizes_multiple_bright_holes_across_image():
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    centers = ((30, 30), (210, 30), (30, 190), (200, 190))
+    for center_x, center_y in centers:
+        cv2.rectangle(
+            gray,
+            (center_x, center_y),
+            (center_x + 39, center_y + 39),
+            255,
+            -1,
+        )
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert all(white_hole[y + 20, x + 20] > 0 for x, y in centers)
+
+
+def test_damage_detector_recognizes_small_off_center_bright_hole():
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    cv2.rectangle(gray, (12, 12), (27, 27), 255, -1)
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert white_hole[20, 20] > 0
+
+
+@pytest.mark.parametrize("size", (1, 2))
+def test_damage_detector_recognizes_tiny_bright_holes(size):
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    gray[100 : 100 + size, 100 : 100 + size] = 255
+
+    _, white_hole = DamageMaskDetector.detect(gray)
+
+    assert white_hole[100, 100] > 0
+
+
+def test_colorization_stage_uses_isolated_deoldify_runtime(tmp_path, monkeypatch):
+    import subprocess
+
+    from services import restoration_pipeline as pipeline_module
+
+    model_dir = tmp_path / "deoldify"
+    weights = model_dir / "models" / "ColorizeStable_gen.pth"
+    weights.parent.mkdir(parents=True)
+    weights.touch()
+    runtime_python = tmp_path / "python.exe"
+    runtime_python.touch()
+    monkeypatch.setattr(pipeline_module, "DEOLDIFY_PYTHON", runtime_python)
+
+    def run_deoldify(command, **kwargs):
+        Image.new("RGB", (32, 32), (190, 160, 130)).save(command[3])
+        return subprocess.CompletedProcess(command, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(pipeline_module.subprocess, "run", run_deoldify)
+    stage = pipeline_module._ColorizationStage(model_dir)
+    result = stage.run(Image.new("RGB", (32, 32), (128, 128, 128)))
+
+    assert result.changed
+    assert result.image.getpixel((0, 0)) == (190, 160, 130)
+
+
+@pytest.mark.parametrize("angle", range(0, 180, 22))
+def test_damage_detector_recognizes_dark_cracks_at_all_angles(angle):
+    from models.damage_detector import DamageMaskDetector
+
+    gray = np.full((256, 256), 128, dtype=np.uint8)
+    radians = np.deg2rad(angle)
+    start = (
+        round(128 - 90 * np.cos(radians)),
+        round(128 - 90 * np.sin(radians)),
+    )
+    end = (
+        round(128 + 90 * np.cos(radians)),
+        round(128 + 90 * np.sin(radians)),
+    )
+    cv2.line(gray, start, end, 20, 3)
+
+    line_damage = DamageMaskDetector._line_damage(gray)
+
+    assert line_damage[128, 128] > 0
+
+
 def test_residual_bright_pixels_are_capped_below_white(tmp_path):
     from services.restoration_pipeline import _DamageRepairStage
 
@@ -119,19 +207,16 @@ def test_damage_stage_uses_neural_repair_when_available(tmp_path):
     stage = pipeline._stages["inpaint"]
     stage.lama.model_path = tmp_path / "big-lama.pt"
     stage.lama.model_path.touch()
-    stage.gfpgan.model_path = tmp_path / "GFPGANv1.4.pth"
-    stage.gfpgan.model_path.touch()
     stage.lama.restore = lambda image, mask: Image.fromarray(
         np.full((image.height, image.width, 3), 128, dtype=np.uint8)
     )
-    stage.gfpgan.restore = lambda image: image
     pixels = np.full((256, 256, 3), 128, dtype=np.uint8)
     cv2.rectangle(pixels, (80, 80), (176, 176), (255, 255, 255), -1)
 
     output, results = pipeline.run(Image.fromarray(pixels), ["inpaint"])
 
     assert results[0].changed
-    assert np.count_nonzero(np.max(np.asarray(output)[80:177, 80:177], axis=2) > 220) == 0
+    assert np.count_nonzero(np.max(np.asarray(output)[80:177, 80:177], axis=2) > 180) == 0
 
 
 def test_damage_stage_uses_trained_inpainting_checkpoint(tmp_path):
@@ -190,56 +275,19 @@ def test_pipeline_runs_final_deblur_after_repairs(tmp_path):
     ]
 
 
-def test_colorization_requires_compatible_weights(tmp_path):
+def test_colorization_requires_deoldify_runtime(tmp_path, monkeypatch):
+    from services import restoration_pipeline as pipeline_module
+
+    monkeypatch.setattr(
+        pipeline_module,
+        "DEOLDIFY_PYTHON",
+        tmp_path / "missing-python.exe",
+    )
     pipeline = RestorationPipeline(tmp_path)
     image = Image.new("RGB", (64, 64), "gray")
 
-    with pytest.raises(FileNotFoundError, match="Faltan pesos de colorización"):
+    with pytest.raises(FileNotFoundError, match="entorno aislado de DeOldify"):
         pipeline.run(image, ["colorize"])
-
-
-class _NeutralColorNet:
-    """Fake Zhang network: records the input and predicts neutral (ab = 0) colour."""
-
-    def __init__(self):
-        self.inputs = {}
-
-    def getLayerId(self, name):
-        return 0
-
-    def getLayer(self, layer_id):
-        return type("Layer", (), {})()
-
-    def setInput(self, blob, name=""):
-        self.inputs[name] = blob
-
-    def forward(self, name):
-        return np.zeros((1, 2, 56, 56), dtype=np.float32)
-
-
-def test_colorization_keeps_lightness_and_feeds_centred_l(tmp_path, monkeypatch):
-    from services.restoration_pipeline import _ColorizationStage
-
-    for filename in (
-        "colorization_deploy_v1.prototxt",
-        "colorization_release_v2.caffemodel",
-    ):
-        (tmp_path / filename).touch()
-    np.save(tmp_path / "pts_in_hull.npy", np.zeros((313, 2), dtype=np.float32))
-    net = _NeutralColorNet()
-    monkeypatch.setattr(cv2.dnn, "readNetFromCaffe", lambda *args: net)
-
-    gradient = np.tile(np.linspace(0, 255, 96, dtype=np.uint8), (64, 1))
-    image = Image.fromarray(gradient).convert("RGB")
-
-    result = _ColorizationStage(tmp_path).run(image)
-
-    model_input = net.inputs[""]
-    assert model_input.shape == (1, 1, 224, 224)
-    assert -50.5 <= model_input.min() and model_input.max() <= 50.5
-    assert model_input.max() - model_input.min() > 90
-    output = np.asarray(result.image).astype(int)
-    assert np.abs(output - np.asarray(image).astype(int)).max() <= 2
 
 
 def test_complete_flow_contains_every_restoration_stage(tmp_path):

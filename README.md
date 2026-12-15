@@ -5,7 +5,7 @@ Aplicación de escritorio para restaurar fotografías antiguas mediante un flujo
 1. Real-ESRGAN para desenfoque y recuperación de detalle.
 2. Un U-Net entrenable para rellenar zonas detectadas; OpenCV Inpainting se mantiene como
    alternativa hasta que exista un checkpoint entrenado.
-3. Modelo neuronal de Zhang et al. para colorización.
+3. DeOldify Stable para colorización.
 
 Cuando se aplica reparación, Real-ESRGAN ejecuta una segunda pasada final antes de la
 colorización para recuperar detalle borrado por los cambios locales. El recorte de la
@@ -27,6 +27,7 @@ py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 .\.venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 .\.venv\Scripts\python.exe -m pip install -r requirements-ai.txt
+.\scripts\setup_deoldify.ps1
 ```
 
 ## Ejecutar
@@ -37,12 +38,16 @@ py -3.12 -m venv .venv
 
 ## Modelos
 
-Los pesos oficiales se guardan fuera de Git en `models/pretrained/`:
+Los pesos se guardan fuera de Git en `models/pretrained/`:
 
 - `realesrgan/RealESRGAN_x4plus.pth`
-- `colorization/colorization_deploy_v1.prototxt`
-- `colorization/colorization_release_v2.caffemodel`
-- `colorization/pts_in_hull.npy`
+- `deoldify/models/ColorizeStable_gen.pth`
+
+DeOldify se ejecuta en `.venv-deoldify`, un entorno separado con Python 3.8 para no
+alterar las dependencias de los demás modelos. El script de preparación descarga
+el código y sus pesos Stable. DeOldify está archivado y Windows no es oficialmente
+compatible; esta integración aislada puede requerir ajustes en otros equipos. La primera
+ejecución también descarga la base ResNet101 de PyTorch (aprox. 171 MB).
 
 La aplicación falla explícitamente si falta un peso requerido. No sustituye los modelos por
 simulaciones.
@@ -66,5 +71,5 @@ etapas y las ejecuta en el orden fijo, aunque las opciones se marquen en otro or
 
 ## Limitaciones
 
-- La reparación detecta daños visibles mediante análisis de contraste y líneas; no puede reconstruir detalles que no existen en la imagen.
+- La reparación busca áreas blancas con contraste local y grietas en varias orientaciones; la detección automática puede omitir daños de bajo contraste y no reconstruye detalles que no existen en la imagen.
 - La colorización requiere pesos externos compatibles y no debe considerarse una reconstrucción histórica exacta.

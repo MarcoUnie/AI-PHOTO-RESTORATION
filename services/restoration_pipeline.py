@@ -2,6 +2,8 @@
 
 from dataclasses import dataclass
 from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 from typing import TYPE_CHECKING, Callable
 
 import cv2
@@ -10,7 +12,6 @@ from PIL import Image
 
 from models.damage_detector import DamageMaskDetector
 from models.restoration_models import (
-    GFPGANRestorer,
     LaMaRestorer,
     RealESRGANRestorer,
 )
@@ -20,6 +21,9 @@ if TYPE_CHECKING:
 
 
 PIPELINE_ORDER = ("restore", "inpaint", "colorize")
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+DEOLDIFY_PYTHON = PROJECT_ROOT / ".venv-deoldify" / "Scripts" / "python.exe"
+DEOLDIFY_WORKER = PROJECT_ROOT / "services" / "deoldify_worker.py"
 
 
 @dataclass(frozen=True)
@@ -48,7 +52,6 @@ class _DamageRepairStage:
         if model_dir is None:
             model_dir = checkpoint_path.parent.parent / "pretrained"
         self.lama = LaMaRestorer(model_dir)
-        self.gfpgan = GFPGANRestorer(model_dir)
         self._model: InpaintingUNet | None = None
 
     def _load_model(self) -> None:
@@ -194,8 +197,6 @@ class _DamageRepairStage:
         neural_mask = bright_damage
         if neural_mask.any() and self.lama.model_path.is_file():
             repaired = self.lama.restore(Image.fromarray(rgb), neural_mask)
-            if self.gfpgan.model_path.is_file():
-                repaired = self.gfpgan.restore(repaired)
             repaired = self._remove_residual_bright_pixels(repaired, neural_mask)
             return StageResult(
                 "reparación",
@@ -218,43 +219,50 @@ class _ColorizationStage:
         self.model_dir = model_dir
 
     def run(self, image: Image.Image) -> StageResult:
-        rgb = np.asarray(image.convert("RGB"))
-
-        deploy = self.model_dir / "colorization_deploy_v1.prototxt"
-        weights = self.model_dir / "colorization_release_v2.caffemodel"
-        points = self.model_dir / "pts_in_hull.npy"
-        missing = [path.name for path in (deploy, weights, points) if not path.is_file()]
-        if missing:
+        weights = self.model_dir / "models" / "ColorizeStable_gen.pth"
+        if not DEOLDIFY_PYTHON.is_file():
             raise FileNotFoundError(
-                "Faltan pesos de colorización: " + ", ".join(missing)
+                "Falta el entorno aislado de DeOldify. Ejecuta "
+                ".\\scripts\\setup_deoldify.ps1"
+            )
+        if not DEOLDIFY_WORKER.is_file():
+            raise FileNotFoundError(f"Falta el ejecutor de DeOldify: {DEOLDIFY_WORKER}")
+        if not weights.is_file():
+            raise FileNotFoundError(
+                f"Faltan los pesos DeOldify Stable: {weights}. "
+                "Ejecuta .\\scripts\\setup_deoldify.ps1"
             )
 
-        net = cv2.dnn.readNetFromCaffe(str(deploy), str(weights))
-        cluster = np.load(points).astype(np.float32)
-        cluster = cluster.transpose().reshape(2, 313, 1, 1)
-        net.getLayer(net.getLayerId("class8_ab")).blobs = [cluster]
+        source = image.convert("RGB")
+        with TemporaryDirectory(prefix="ai-photo-deoldify-") as directory:
+            input_path = Path(directory) / "input.png"
+            output_path = Path(directory) / "output.png"
+            source.save(input_path)
+            process = subprocess.run(
+                [
+                    str(DEOLDIFY_PYTHON),
+                    str(DEOLDIFY_WORKER),
+                    str(input_path),
+                    str(output_path),
+                    str(self.model_dir),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if process.returncode:
+                details = process.stderr.strip() or process.stdout.strip()
+                raise RuntimeError(
+                    f"DeOldify falló (código {process.returncode}): "
+                    f"{details or 'sin detalles'}"
+                )
+            with Image.open(output_path) as opened:
+                output = opened.convert("RGB")
 
-        # The model works in float CIE Lab: L in [0, 100], input centred as L - 50.
-        # (uint8 Lab from OpenCV scales L to [0, 255], which breaks both input and output.)
-        lab = cv2.cvtColor(rgb.astype(np.float32) / 255.0, cv2.COLOR_RGB2LAB)
-        lightness = lab[:, :, 0]
-        resized = cv2.resize(lightness, (224, 224), interpolation=cv2.INTER_AREA)
-        net.setInput(cv2.dnn.blobFromImage(resized - 50.0))
-        net.setInput(
-            np.full((1, 313, 56, 56), 2.606, dtype=np.float32),
-            "Trecip",
-        )
-        ab = net.forward("class8_ab")[0, :, :, :].transpose((1, 2, 0))
-        ab = cv2.resize(
-            ab, (rgb.shape[1], rgb.shape[0]), interpolation=cv2.INTER_CUBIC
-        )
-        output = np.dstack((lightness, ab)).astype(np.float32)
-        output = cv2.cvtColor(output, cv2.COLOR_LAB2RGB)
-        output = np.clip(output, 0.0, 1.0) * 255.0
         return StageResult(
             "colorización",
-            Image.fromarray(output.round().astype(np.uint8)),
-            True,
+            output,
+            not np.array_equal(np.asarray(source), np.asarray(output)),
         )
 
 
@@ -266,7 +274,7 @@ class RestorationPipeline:
                 model_cache_dir.parent / "finetuned" / "inpainting_unet.pth",
                 model_cache_dir,
             ),
-            "colorize": _ColorizationStage(model_cache_dir / "colorization"),
+            "colorize": _ColorizationStage(model_cache_dir / "deoldify"),
         }
 
     def run(
