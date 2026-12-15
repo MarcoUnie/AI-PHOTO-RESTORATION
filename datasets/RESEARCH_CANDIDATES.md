@@ -1,6 +1,7 @@
-# Selecciones pendientes para las extensiones
+# Estado de selecciones para las extensiones
 
-Este documento registra decisiones preliminares sin afirmar integración ni disponibilidad de pesos.
+Este documento registra decisiones de investigación, integraciones realizadas y verificaciones
+pendientes. La integración de un modelo no implica que sus pesos estén disponibles localmente.
 
 ## Superresolución
 
@@ -17,7 +18,8 @@ Este documento registra decisiones preliminares sin afirmar integración ni disp
 
 ## Colorización
 
-- **Modelo recomendado para evaluar:** DeOldify.
-- **Razón:** modelo maduro, compatible con la lista existente del proyecto y amplio ecosistema de documentación.
-- **Verificación pendiente:** licencia exacta del repositorio y pesos publicados, resolución de dependencias FastAI/PyTorch y métricas humanas frente a imágenes modernas a color.
-- **Restricción:** no integrar ni descargar pesos hasta aprobar licencia y licencia de uso.
+- **Integrado:** DeOldify Stable se ejecuta en un entorno Python 3.8 separado del entorno
+  principal; consulta la preparación y las limitaciones en el `README.md` del proyecto.
+- **Pendiente:** revisar y documentar las condiciones de licencia del repositorio y los
+  pesos, y evaluar la calidad con un conjunto independiente.
+- **Estado:** no hay un pipeline de entrenamiento propio de colorización.

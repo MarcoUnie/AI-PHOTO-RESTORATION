@@ -1,8 +1,15 @@
 # Entrenamiento experimental de inpainting
 
-**Reparar zonas** detecta daños con heurísticas. Si existe un checkpoint de inpainting,
-rellena la máscara detectada con el U-Net; si no, usa `cv2.inpaint`. El modelo espera una
-máscara de las zonas que debe rellenar.
+**Reparar zonas** detecta daños con heurísticas y aplica esta cascada:
+
+1. Si hay huecos brillantes y está disponible `big-lama.pt`, usa LaMa con la máscara de
+   huecos brillantes.
+2. Si no se usa LaMa y existe el checkpoint `inpainting_unet.pth`, usa el U-Net con la
+   máscara de daños.
+3. Si no hay checkpoint propio disponible, usa `cv2.inpaint` con Navier-Stokes.
+
+La ruta de LaMa no recibe la máscara completa de grietas y zonas oscuras. El checkpoint del
+U-Net no se incluye en el repositorio; sin él, la ruta propia no se activa.
 
 ## Datos de entrada
 
@@ -59,8 +66,8 @@ relleno borroso y las costuras. En un M3 cada paso (lote 16) tarda unos 0,75 s, 
 
 El checkpoint se selecciona por pérdida L1 en las máscaras sintéticas de validación; `test`
 queda reservado para `evaluation.evaluate_inpainting`, que compara el U-Net con OpenCV Telea
-dentro de la máscara y guarda ejemplos en `evaluation/results/inpainting/`. El resultado se
-guarda en `models/finetuned/inpainting_unet.pth`; la aplicación lo carga y rellena la máscara
-por bloques de 384 px con 64 px de contexto, solo donde hay daño. Si todavía no hay
-checkpoint, **Reparar zonas** conserva el comportamiento de OpenCV. Evalúa el modelo frente a
-daños reales antes de considerarlo una mejora.
+dentro de la máscara y guarda ejemplos en `evaluation/results/inpainting/`. La aplicación
+usa Navier-Stokes como último recurso, por lo que Telea no representa exactamente el fallback
+de la aplicación. El resultado se guarda en `models/finetuned/inpainting_unet.pth`; la
+aplicación lo carga por bloques de 384 px con 64 px de contexto, solo donde hay daño. Evalúa
+el modelo frente a daños reales antes de considerarlo una mejora.

@@ -1,13 +1,17 @@
 # Datasets
 
-No se descargan datasets automáticamente.
+La aplicación no descarga datasets al iniciarse. Los scripts de preparación que descargan
+datos solo lo hacen cuando se ejecutan explícitamente.
 
-- `raw/`: archivos originales descargados manualmente y fuera de control de Git.
-- `processed/`: datos preparados para tareas específicas.
+- `raw/`: archivos originales; se crea al preparar conjuntos que requieren una descarga.
+- `processed/`: datos preparados para tareas específicas; cada preparador crea su propia
+  estructura de particiones.
 - `metadata/dataset_info.csv`: catálogo de candidatos con licencia y condiciones.
 
-Las rutas pueden configurarse mediante `Settings.datasets_dir`. Para datasets grandes,
-apunta esa ruta a almacenamiento externo.
+La aplicación guarda una ruta configurable mediante `Settings.datasets_dir`. Algunos
+scripts de preparación y evaluación reciben la ruta por argumento y no leen esa opción;
+para datasets grandes, configura la ruta correspondiente del script hacia almacenamiento
+externo.
 
 ## DIV2K / Real-ESRGAN
 
